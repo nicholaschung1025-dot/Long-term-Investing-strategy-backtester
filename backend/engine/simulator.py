@@ -187,6 +187,116 @@ def _calendar_due(idx: int, calendar: str, dates: pd.DatetimeIndex) -> bool:
     return False
 
 
+def _in_date_window(
+    date_str: str, start_date: str | None, end_date: str | None
+) -> bool:
+    if start_date is not None and date_str < start_date:
+        return False
+    if end_date is not None and date_str > end_date:
+        return False
+    return True
+
+
+def _is_period_start(
+    idx: int, start: int, frequency: str, dates: pd.DatetimeIndex
+) -> bool:
+    if frequency == "none":
+        return False
+    if idx == start:
+        return True
+    if idx < start:
+        return False
+    current, previous = dates[idx], dates[idx - 1]
+    if frequency == "weekly":
+        return tuple(current.isocalendar())[:2] != tuple(previous.isocalendar())[:2]
+    if frequency == "biweekly":
+        return (idx - start) % 10 == 0
+    if frequency == "monthly":
+        return (current.year, current.month) != (previous.year, previous.month)
+    if frequency == "quarterly":
+        return (current.year, (current.month - 1) // 3) != (
+            previous.year,
+            (previous.month - 1) // 3,
+        )
+    if frequency == "annual":
+        return current.year != previous.year
+    return False
+
+
+def _anniversary_years(current: pd.Timestamp, start_ts: pd.Timestamp) -> int:
+    years = current.year - start_ts.year
+    if (current.month, current.day) < (start_ts.month, start_ts.day):
+        years -= 1
+    return max(years, 0)
+
+
+def _compute_dca_amount(
+    config: BacktestConfig,
+    market: MarketFrame,
+    indicator_cache: IndicatorCache,
+    eval_idx: int,
+    exec_idx: int,
+    start: int,
+    dates: pd.DatetimeIndex,
+    portfolio_twr_dd: float,
+) -> tuple[float, float]:
+    """Return ``(dca_amount, applied_boost_pct)``."""
+    dca = config.dca
+    base = dca.base_amount
+    if base <= 0.0:
+        return 0.0, 0.0
+
+    if dca.step_up_mode == "fixed_pct":
+        year_k = _anniversary_years(dates[exec_idx], dates[start])
+        stepped = base * ((1.0 + dca.step_up_rate) ** year_k)
+    elif dca.step_up_mode == "cpi":
+        cpi_start = float(market.cpi_index.iloc[start])
+        cpi_eval = float(market.cpi_index.iloc[eval_idx])
+        ratio = cpi_eval / cpi_start if cpi_start > 0.0 else 1.0
+        stepped = base * ratio
+    else:
+        stepped = base
+
+    boost_pct = 0.0
+    if dca.drawdown_boost_tiers:
+        if dca.drawdown_boost_target == "portfolio":
+            dd = portfolio_twr_dd
+        else:
+            sym = dca.drawdown_boost_symbol or ""
+            if sym and eval_idx >= start:
+                dd = indicator_cache.get_value(sym, "drawdown", None, eval_idx)
+            else:
+                dd = 0.0
+        matched = [tier for tier in dca.drawdown_boost_tiers if dd <= tier.threshold]
+        if matched:
+            deepest = min(matched, key=lambda tier: tier.threshold)
+            boost_pct = deepest.boost_pct
+
+    return stepped * (1.0 + boost_pct), boost_pct
+
+
+def _compute_withdrawal_amount(
+    config: BacktestConfig,
+    market: MarketFrame,
+    eval_idx: int,
+    start: int,
+    nav_eval: float,
+) -> float:
+    wd = config.withdrawal
+    periods = {"monthly": 12.0, "quarterly": 4.0, "annual": 1.0}.get(wd.frequency)
+    if periods is None:
+        return 0.0
+    if wd.mode == "percent_of_portfolio":
+        return max(0.0, nav_eval * (wd.annual_rate / periods))
+    base_period = wd.annual_amount / periods
+    if wd.cpi_adjusted:
+        cpi_start = float(market.cpi_index.iloc[start])
+        cpi_eval = float(market.cpi_index.iloc[eval_idx])
+        ratio = cpi_eval / cpi_start if cpi_start > 0.0 else 1.0
+        return max(0.0, base_period * ratio)
+    return max(0.0, base_period)
+
+
 def _rate_at(series: pd.Series, idx: int) -> float:
     try:
         value = float(series.iloc[idx])
@@ -528,6 +638,186 @@ class _PortfolioState:
             self.unallocated_cash_pool += leftover
         return qty, fee
 
+    # -- DCA & FIRE withdrawals -------------------------------------------
+    def execute_dca(
+        self,
+        dca_amount: float,
+        target_weights: dict[str, float],
+        prices: dict[str, float],
+        date: str,
+    ) -> float:
+        """Deploy ``dca_amount + unallocated_cash_pool`` along ``target_weights``."""
+        if dca_amount <= 0.0 and self.unallocated_cash_pool <= 0.0:
+            return 0.0
+        config = self.config
+        integer = config.share_granularity == "integer"
+        deployable = dca_amount + self.unallocated_cash_pool
+        self.unallocated_cash_pool = 0.0
+        self.total_contributed += dca_amount
+
+        cash_weight = max(target_weights.get(CASH_SYMBOL, 0.0), 0.0)
+        if cash_weight > 0.0:
+            cash_alloc = deployable * cash_weight
+            self.strategic_cash += cash_alloc
+            self._record(
+                date=date,
+                event_type="DCA",
+                symbol=CASH_SYMBOL,
+                shares_delta=0.0,
+                price=1.0,
+                gross=cash_alloc,
+                tax=0.0,
+                fee=0.0,
+                cash_impact=-cash_alloc,
+                notes="dca cash allocation",
+                count_turnover=False,
+            )
+
+        for symbol in sorted(prices):
+            weight = max(target_weights.get(symbol, 0.0), 0.0)
+            raw = prices[symbol]
+            if weight <= 0.0 or raw <= 0.0:
+                continue
+            budget = deployable * weight
+            slip = config.friction.slippage_bps / 10_000.0
+            exec_price = raw * (1.0 + slip)
+            per_share = exec_price + raw * config.friction.commission_bps / 10_000.0
+            available = budget - config.friction.commission_flat
+            if per_share <= 0.0 or available <= 0.0:
+                self.unallocated_cash_pool += budget
+                continue
+            qty = available / per_share
+            if integer:
+                qty = math.floor(qty + 1e-9)
+            if qty <= 0.0:
+                self.unallocated_cash_pool += budget
+                continue
+            exec_price, gross, commission, fee = _trade_terms(
+                config, raw, qty, is_buy=True
+            )
+            cost = qty * exec_price + commission
+            if cost > budget + 1e-6:
+                qty = max(0.0, (budget - config.friction.commission_flat) / per_share)
+                if integer:
+                    qty = math.floor(qty + 1e-9)
+                if qty <= 0.0:
+                    self.unallocated_cash_pool += budget
+                    continue
+                exec_price, gross, commission, fee = _trade_terms(
+                    config, raw, qty, is_buy=True
+                )
+                cost = qty * exec_price + commission
+            self.shares[symbol] = self.shares.get(symbol, 0.0) + qty
+            leftover = budget - cost
+            if leftover > 0.0:
+                self.unallocated_cash_pool += leftover
+            self._record(
+                date=date,
+                event_type="DCA",
+                symbol=symbol,
+                shares_delta=qty,
+                price=exec_price,
+                gross=gross,
+                tax=0.0,
+                fee=fee,
+                cash_impact=-cost,
+                notes="periodic dca buy",
+                count_turnover=False,
+            )
+        return dca_amount
+
+    def execute_withdrawal(
+        self,
+        target_payout: float,
+        prices: dict[str, float],
+        date: str,
+    ) -> tuple[float, float, bool]:
+        """Withdraw up to ``target_payout`` from cash first, then pro-rata equity."""
+        if target_payout <= 0.0:
+            return 0.0, 0.0, False
+
+        config = self.config
+        integer = config.share_granularity == "integer"
+        remaining = target_payout
+
+        from_pool = min(self.unallocated_cash_pool, remaining)
+        self.unallocated_cash_pool -= from_pool
+        remaining -= from_pool
+
+        from_strat = min(self.strategic_cash, remaining)
+        self.strategic_cash -= from_strat
+        remaining -= from_strat
+
+        if from_pool + from_strat > 0.0:
+            cash_paid = from_pool + from_strat
+            self._record(
+                date=date,
+                event_type="WITHDRAWAL",
+                symbol=CASH_SYMBOL,
+                shares_delta=0.0,
+                price=1.0,
+                gross=cash_paid,
+                tax=0.0,
+                fee=0.0,
+                cash_impact=-cash_paid,
+                notes="withdrawal from cash",
+                count_turnover=False,
+            )
+
+        if remaining > 1e-9:
+            equity_values = {
+                symbol: self.shares.get(symbol, 0.0) * prices.get(symbol, 0.0)
+                for symbol in sorted(prices)
+                if self.shares.get(symbol, 0.0) > 0.0 and prices.get(symbol, 0.0) > 0.0
+            }
+            total_equity = math.fsum(equity_values.values())
+            if total_equity > 0.0:
+                slip = config.friction.slippage_bps / 10_000.0
+                comm_bps = config.friction.commission_bps / 10_000.0
+                for symbol, market_val in equity_values.items():
+                    raw = prices[symbol]
+                    held = self.shares[symbol]
+                    share_needed = remaining * (market_val / total_equity)
+                    net_per_share = raw * (1.0 - slip) - raw * comm_bps
+                    if net_per_share <= 0.0:
+                        continue
+                    qty = (share_needed + config.friction.commission_flat) / net_per_share
+                    if integer:
+                        qty = math.ceil(qty - 1e-9)
+                    qty = min(qty, held)
+                    if qty <= 0.0:
+                        continue
+                    exec_price, gross, commission, fee = _trade_terms(
+                        config, raw, qty, is_buy=False
+                    )
+                    proceeds = max(0.0, qty * exec_price - commission)
+                    self.shares[symbol] = held - qty
+                    if self.shares[symbol] <= 1e-12:
+                        self.shares[symbol] = 0.0
+                    self.unallocated_cash_pool += proceeds
+                    self._record(
+                        date=date,
+                        event_type="WITHDRAWAL",
+                        symbol=symbol,
+                        shares_delta=-qty,
+                        price=exec_price,
+                        gross=gross,
+                        tax=0.0,
+                        fee=fee,
+                        cash_impact=-min(proceeds, remaining),
+                        notes="pro-rata withdrawal sale",
+                        count_turnover=True,
+                    )
+                from_sales = min(self.unallocated_cash_pool, remaining)
+                self.unallocated_cash_pool -= from_sales
+                remaining -= from_sales
+
+        actual_paid = target_payout - remaining
+        shortfall = max(0.0, remaining)
+        self.total_withdrawn += actual_paid
+        depleted_now = shortfall > 1e-6 or self.nav(prices) <= 1e-9
+        return actual_paid, shortfall, depleted_now
+
 
 # ---------------------------------------------------------------------------
 # public entry point
@@ -597,15 +887,18 @@ def run_simulation(
     )
     last_target_weights = dict(init_weights)
     active_node_ids = list(init_active_ids)
-    state.execute_rebalance(
-        init_weights,
-        _price_map(market, start, init_field),
-        _date_str(dates, start),
-        "INIT",
-    )
+    if config.initial_capital > 0.0:
+        state.execute_rebalance(
+            init_weights,
+            _price_map(market, start, init_field),
+            _date_str(dates, start),
+            "INIT",
+        )
 
     pending_target: dict[str, float] | None = None
     pending_event: LedgerEventType = "REBALANCE"
+    pending_dca_amount: float = 0.0
+    pending_withdrawal_amount: float = 0.0
 
     result_dates: list[str] = []
     nav_nominal: list[float] = []
@@ -623,24 +916,80 @@ def run_simulation(
 
     previous_nav = 0.0
     twr_level = 1.0
+    peak_twr = 1.0
+    has_invested = config.initial_capital > 0.0
+
+    start_date_str = _date_str(dates, start)
+    if (
+        config.dca.frequency != "none"
+        and config.dca.dca_on_start_date
+        and _in_date_window(start_date_str, config.dca.start_date, config.dca.end_date)
+    ):
+        day0_dca, day0_boost = _compute_dca_amount(
+            config, market, indicator_cache, init_eval_idx, start, start, dates, 0.0
+        )
+        if config.execution_timing == "next_open" and day0_dca > 0.0:
+            state.execute_dca(
+                day0_dca, last_target_weights, _price_map(market, start, "open"), start_date_str
+            )
+            has_invested = True
+            if day0_boost > 0.0:
+                event_markers.append(
+                    ChartEventMarker(
+                        date=start_date_str,
+                        event_type="DCA_BOOST",
+                        label=f"DCA boost +{day0_boost:.0%}",
+                    )
+                )
+            day0_open_dca = day0_dca
+        else:
+            day0_open_dca = 0.0
+    else:
+        day0_open_dca = 0.0
 
     for idx in range(start, total_days):
         date = _date_str(dates, idx)
+        open_cf = day0_open_dca if idx == start else 0.0
+        close_cf = 0.0
 
         # 1. overnight cash interest
         if idx > start and config.cash_yield_mode == "tbill":
             state.accrue_cash_interest(_rate_at(market.tbill_rate, idx - 1), date)
 
-        # 2. pending next-open fills
+        # 2. pending next-open fills (rebalance first, then DCA / withdrawal)
+        open_prices = _price_map(market, idx, "open")
+        nav_open_before_cf = state.nav(open_prices)
         if pending_target is not None:
             state.execute_rebalance(
                 pending_target,
-                _price_map(market, idx, "open"),
+                open_prices,
                 date,
                 pending_event,
             )
             pending_target = None
             pending_event = "REBALANCE"
+            nav_open_before_cf = state.nav(open_prices)
+
+        if pending_dca_amount > 0.0:
+            deployed = state.execute_dca(
+                pending_dca_amount, last_target_weights, open_prices, date
+            )
+            open_cf += deployed
+            if deployed > 0.0:
+                has_invested = True
+                if depleted_date is not None:
+                    depleted_date = None
+            pending_dca_amount = 0.0
+
+        if pending_withdrawal_amount > 0.0:
+            paid, shortfall, depleted_now = state.execute_withdrawal(
+                pending_withdrawal_amount, open_prices, date
+            )
+            open_cf -= paid
+            shortfall_total += shortfall
+            if depleted_now and depleted_date is None and has_invested:
+                depleted_date = date
+            pending_withdrawal_amount = 0.0
 
         # 3. ex-dividend events on today's (post-fill) holdings
         state.apply_dividends(market.symbols, date, idx)
@@ -648,7 +997,29 @@ def run_simulation(
         close_prices = _price_map(market, idx, "close")
         nav_before_decision = state.nav(close_prices)
 
-        # 4. signal / calendar / drift decisions
+        # 4. same_close Day-0 DCA (if applicable) + signal / calendar / drift decisions
+        if idx == start and config.execution_timing == "same_close":
+            if (
+                config.dca.frequency != "none"
+                and config.dca.dca_on_start_date
+                and _in_date_window(date, config.dca.start_date, config.dca.end_date)
+            ):
+                amt, boost = _compute_dca_amount(
+                    config, market, indicator_cache, idx, idx, start, dates, 0.0
+                )
+                if amt > 0.0:
+                    deployed = state.execute_dca(amt, last_target_weights, close_prices, date)
+                    close_cf += deployed
+                    has_invested = True
+                    if boost > 0.0:
+                        event_markers.append(
+                            ChartEventMarker(
+                                date=date,
+                                event_type="DCA_BOOST",
+                                label=f"DCA boost +{boost:.0%}",
+                            )
+                        )
+
         if idx > start:
             signal_fired = False
 
@@ -741,25 +1112,120 @@ def run_simulation(
                         pending_target = dict(last_target_weights)
                         pending_event = "REBALANCE"
 
+            if config.execution_timing == "same_close":
+                if (
+                    config.dca.frequency != "none"
+                    and _is_period_start(idx, start, config.dca.frequency, dates)
+                    and _in_date_window(date, config.dca.start_date, config.dca.end_date)
+                ):
+                    port_dd = (twr_level / peak_twr - 1.0) if has_invested and peak_twr > 0.0 else 0.0
+                    amt, boost = _compute_dca_amount(
+                        config, market, indicator_cache, idx, idx, start, dates, port_dd
+                    )
+                    if amt > 0.0:
+                        deployed = state.execute_dca(amt, last_target_weights, close_prices, date)
+                        close_cf += deployed
+                        has_invested = True
+                        if depleted_date is not None:
+                            depleted_date = None
+                        if boost > 0.0:
+                            event_markers.append(
+                                ChartEventMarker(
+                                    date=date,
+                                    event_type="DCA_BOOST",
+                                    label=f"DCA boost +{boost:.0%}",
+                                )
+                            )
+
+                if (
+                    config.withdrawal.frequency != "none"
+                    and _is_period_start(idx, start, config.withdrawal.frequency, dates)
+                    and _in_date_window(
+                        date, config.withdrawal.start_date, config.withdrawal.end_date
+                    )
+                ):
+                    wd_amt = _compute_withdrawal_amount(
+                        config, market, idx, start, state.nav(close_prices)
+                    )
+                    if wd_amt > 0.0:
+                        paid, shortfall, depleted_now = state.execute_withdrawal(
+                            wd_amt, close_prices, date
+                        )
+                        close_cf -= paid
+                        shortfall_total += shortfall
+                        if depleted_now and depleted_date is None and has_invested:
+                            depleted_date = date
+
         # 5. close valuation, TWR, weights, active-node interval
-        nav_nom = state.nav(close_prices)
+        nav_nom = max(0.0, state.nav(close_prices))
         cpi = float(market.cpi_index.iloc[idx])
         nav_def = nav_nom / cpi if cpi > 0.0 else nav_nom
 
-        external_cashflow = 0.0
-        if idx == start:
-            denominator = config.initial_capital + external_cashflow
-        else:
-            denominator = previous_nav + external_cashflow
-        if denominator > 0.0:
-            daily_return = nav_nom / denominator - 1.0
-        else:
+        external_cashflow = open_cf + close_cf
+        if not has_invested:
             daily_return = 0.0
-
-        if idx == start:
-            twr_level = 1.0 + daily_return
+            twr_level = 1.0
         else:
-            twr_level *= 1.0 + daily_return
+            if idx == start:
+                denominator = config.initial_capital + open_cf
+                daily_return = (nav_nom - close_cf) / denominator - 1.0 if denominator > 0.0 else 0.0
+                twr_level = 1.0 + daily_return
+            elif open_cf != 0.0:
+                # Sub-period chaining: prev close -> open (before CF), then open (after CF) -> close
+                r_overnight = (
+                    nav_open_before_cf / previous_nav - 1.0
+                    if previous_nav > 0.0
+                    else 0.0
+                )
+                denom_intraday = nav_open_before_cf + open_cf
+                r_intraday = (
+                    (nav_nom - close_cf) / denom_intraday - 1.0
+                    if denom_intraday > 0.0
+                    else 0.0
+                )
+                daily_return = (1.0 + r_overnight) * (1.0 + r_intraday) - 1.0
+                twr_level *= 1.0 + daily_return
+            else:
+                daily_return = (
+                    (nav_nom - close_cf) / previous_nav - 1.0
+                    if previous_nav > 0.0
+                    else 0.0
+                )
+                twr_level *= 1.0 + daily_return
+            peak_twr = max(peak_twr, twr_level)
+
+        # Schedule next_open cashflows for idx + 1 using today's close state
+        if config.execution_timing == "next_open" and idx + 1 < total_days:
+            next_date = _date_str(dates, idx + 1)
+            if (
+                config.dca.frequency != "none"
+                and _is_period_start(idx + 1, start, config.dca.frequency, dates)
+                and _in_date_window(next_date, config.dca.start_date, config.dca.end_date)
+            ):
+                port_dd = (twr_level / peak_twr - 1.0) if has_invested and peak_twr > 0.0 else 0.0
+                amt, boost = _compute_dca_amount(
+                    config, market, indicator_cache, idx, idx + 1, start, dates, port_dd
+                )
+                if amt > 0.0:
+                    pending_dca_amount = amt
+                    if boost > 0.0:
+                        event_markers.append(
+                            ChartEventMarker(
+                                date=next_date,
+                                event_type="DCA_BOOST",
+                                label=f"DCA boost +{boost:.0%}",
+                            )
+                        )
+            if (
+                config.withdrawal.frequency != "none"
+                and _is_period_start(idx + 1, start, config.withdrawal.frequency, dates)
+                and _in_date_window(
+                    next_date, config.withdrawal.start_date, config.withdrawal.end_date
+                )
+            ):
+                pending_withdrawal_amount = _compute_withdrawal_amount(
+                    config, market, idx, start, nav_nom
+                )
 
         result_dates.append(date)
         nav_nominal.append(nav_nom)
@@ -784,11 +1250,6 @@ def run_simulation(
                 weights_history[symbol].append(0.0)
 
         previous_nav = nav_nom
-
-        if nav_nom <= 0.0:
-            depleted_date = date
-            shortfall_total = max(0.0, -nav_nom)
-            break
 
     # ---- run-length compress the active node trace -----------------------
     active_node_intervals: list[ActiveNodeInterval] = []
@@ -822,7 +1283,7 @@ def run_simulation(
         else 0.0
     )
 
-    active_until = result_dates[-1] if result_dates else None
+    active_until = depleted_date if depleted_date is not None else (result_dates[-1] if result_dates else None)
 
     return SimulationResult(
         dates=result_dates,
