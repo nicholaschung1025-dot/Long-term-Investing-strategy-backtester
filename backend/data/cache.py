@@ -1,0 +1,402 @@
+"""Parquet cache manager (incremental + split refetch + CSV lock) and date aligner."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+import pandas as pd
+from pydantic import BaseModel, Field
+
+from backend.engine.indicators import CASH_SYMBOL
+from backend.engine.simulator import MarketFrame, SymbolFrame
+
+from .provider import (
+    CsvImportProvider,
+    DataProvider,
+    FredProvider,
+    normalize_equity_frame,
+)
+
+
+class AlignmentNotice(BaseModel):
+    requested_start_date: str
+    requested_end_date: str
+    effective_start_date: str
+    effective_end_date: str
+    warmup_days_applied: int
+    trimmed_start: bool
+    trimmed_end: bool
+    constraining_start_symbols: list[str] = Field(default_factory=list)
+    constraining_end_symbols: list[str] = Field(default_factory=list)
+    macro_fallback_used: bool = False
+    message: str = ""
+
+
+class CacheMeta(BaseModel):
+    symbol: str
+    source: Literal["yfinance", "fred", "csv"]
+    first_date: str
+    last_date: str
+    row_count: int
+    last_fetched_at: str
+
+
+class ParquetCacheManager:
+    """Manages local Parquet caches for equities and FRED macro series."""
+
+    def __init__(
+        self,
+        cache_dir: Path,
+        provider: DataProvider,
+        fred: FredProvider,
+        *,
+        freshness_days: int = 1,
+        meta_reader: Callable[[str], CacheMeta | None] | None = None,
+        meta_writer: Callable[[CacheMeta], None] | None = None,
+        meta_lister: Callable[[], list[CacheMeta]] | None = None,
+    ) -> None:
+        self.cache_dir = Path(cache_dir)
+        self.market_dir = self.cache_dir / "market"
+        self.macro_dir = self.cache_dir / "macro"
+        self.market_dir.mkdir(parents=True, exist_ok=True)
+        self.macro_dir.mkdir(parents=True, exist_ok=True)
+        self.meta_file = self.cache_dir / "meta.json"
+        self.provider = provider
+        self.fred = fred
+        self.csv_provider = CsvImportProvider()
+        self.freshness_days = freshness_days
+        self._meta_reader = meta_reader
+        self._meta_writer = meta_writer
+        self._meta_lister = meta_lister
+
+    def _read_sidecar(self) -> dict[str, dict]:
+        if not self.meta_file.exists():
+            return {}
+        try:
+            return json.loads(self.meta_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def _write_sidecar(self, data: dict[str, dict]) -> None:
+        self.meta_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    def get_meta(self, symbol: str) -> CacheMeta | None:
+        sym = symbol.strip().upper()
+        if self._meta_reader is not None:
+            return self._meta_reader(sym)
+        raw = self._read_sidecar().get(sym)
+        return CacheMeta.model_validate(raw) if raw is not None else None
+
+    def _save_meta(self, meta: CacheMeta) -> None:
+        if self._meta_writer is not None:
+            self._meta_writer(meta)
+        data = self._read_sidecar()
+        data[meta.symbol] = meta.model_dump()
+        self._write_sidecar(data)
+
+    def list_meta(self) -> list[CacheMeta]:
+        if self._meta_lister is not None:
+            return self._meta_lister()
+        return [CacheMeta.model_validate(v) for v in self._read_sidecar().values()]
+
+    def _equity_path(self, symbol: str) -> Path:
+        return self.market_dir / f"{symbol.upper()}.parquet"
+
+    def _macro_path(self, series_id: str) -> Path:
+        return self.macro_dir / f"{series_id.upper()}.parquet"
+
+    def _is_fresh(self, meta: CacheMeta | None, end_date: str | None) -> bool:
+        if meta is None:
+            return False
+        now = datetime.now(timezone.utc)
+        try:
+            fetched = datetime.fromisoformat(meta.last_fetched_at)
+            if fetched.tzinfo is None:
+                fetched = fetched.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return False
+        if (now - fetched) > timedelta(days=self.freshness_days):
+            return False
+        if end_date is not None and meta.last_date < end_date:
+            today_str = now.strftime("%Y-%m-%d")
+            if end_date <= today_str and meta.last_date < end_date:
+                # Only stale if fetched before requested end_date
+                return fetched.strftime("%Y-%m-%d") >= end_date
+        return True
+
+    def _write_equity(
+        self, symbol: str, df: pd.DataFrame, source: Literal["yfinance", "csv"]
+    ) -> CacheMeta:
+        sym = symbol.strip().upper()
+        norm = normalize_equity_frame(df)
+        if norm.empty:
+            raise ValueError(f"No market data returned for ticker {sym}")
+        norm.to_parquet(self._equity_path(sym))
+        meta = CacheMeta(
+            symbol=sym,
+            source=source,
+            first_date=norm.index[0].strftime("%Y-%m-%d"),
+            last_date=norm.index[-1].strftime("%Y-%m-%d"),
+            row_count=len(norm),
+            last_fetched_at=datetime.now(timezone.utc).isoformat(),
+        )
+        self._save_meta(meta)
+        return meta
+
+    def get_equity(
+        self,
+        symbol: str,
+        end_date: str | None = None,
+        *,
+        offline_only: bool = False,
+        force_refresh: bool = False,
+    ) -> pd.DataFrame:
+        sym = symbol.strip().upper()
+        path = self._equity_path(sym)
+        meta = self.get_meta(sym)
+
+        # CSV overrides are strictly locked against auto or force refresh
+        if meta is not None and meta.source == "csv" and path.exists():
+            return normalize_equity_frame(pd.read_parquet(path))
+
+        if offline_only:
+            if not path.exists():
+                raise FileNotFoundError(
+                    f"Ticker {sym} is not cached for offline mode"
+                )
+            return normalize_equity_frame(pd.read_parquet(path))
+
+        if path.exists() and not force_refresh and self._is_fresh(meta, end_date):
+            return normalize_equity_frame(pd.read_parquet(path))
+
+        if path.exists() and not force_refresh and meta is not None:
+            existing = normalize_equity_frame(pd.read_parquet(path))
+            last_ts = existing.index[-1]
+            delta_start = (last_ts - pd.Timedelta(days=5)).strftime("%Y-%m-%d")
+            delta = normalize_equity_frame(
+                self.provider.fetch_equity_history(sym, start=delta_start, end=end_date)
+            )
+            # Detect any new stock split in the delta window -> full refetch
+            new_rows = delta[delta.index > last_ts]
+            split_triggered = (
+                (not delta.empty and (delta["Stock Splits"].abs() > 1e-9).any())
+                and not new_rows.empty
+            )
+            if split_triggered or delta.empty:
+                full = self.provider.fetch_equity_history(sym, start="1970-01-01", end=end_date)
+                self._write_equity(sym, full, "yfinance")
+                return normalize_equity_frame(full)
+
+            combined = pd.concat([existing, delta])
+            combined = combined[~combined.index.duplicated(keep="last")].sort_index()
+            self._write_equity(sym, combined, "yfinance")
+            return normalize_equity_frame(combined)
+
+        full = self.provider.fetch_equity_history(sym, start="1970-01-01", end=end_date)
+        self._write_equity(sym, full, "yfinance")
+        return normalize_equity_frame(full)
+
+    def refresh_equity(self, symbol: str, *, force: bool = True) -> CacheMeta | None:
+        sym = symbol.strip().upper()
+        meta = self.get_meta(sym)
+        if meta is not None and meta.source == "csv":
+            return None
+        self.get_equity(sym, force_refresh=force)
+        return self.get_meta(sym)
+
+    def import_csv(self, symbol: str, content: bytes | str) -> CacheMeta:
+        sym = symbol.strip().upper()
+        parsed = self.csv_provider.parse_csv(content)
+        return self._write_equity(sym, parsed, "csv")
+
+    def reset_csv_override(self, symbol: str) -> CacheMeta:
+        sym = symbol.strip().upper()
+        full = self.provider.fetch_equity_history(sym, start="1970-01-01")
+        return self._write_equity(sym, full, "yfinance")
+
+    def get_macro(
+        self,
+        series_id: str,
+        *,
+        offline_only: bool = False,
+        force_refresh: bool = False,
+    ) -> tuple[pd.Series, bool]:
+        sid = series_id.strip().upper()
+        path = self._macro_path(sid)
+        meta = self.get_meta(sid)
+
+        if offline_only:
+            if path.exists():
+                df = pd.read_parquet(path)
+                return df["value"].astype(float), False
+            series, _ = self.fred._fetch_bundled(sid)
+            return series, True
+
+        if path.exists() and not force_refresh and self._is_fresh(meta, None):
+            df = pd.read_parquet(path)
+            return df["value"].astype(float), False
+
+        series, note = self.fred.fetch_series(sid)
+        fallback_used = note.startswith("bundled:")
+        df = pd.DataFrame({"value": series.to_numpy(dtype=float)}, index=series.index)
+        df.index.name = "Date"
+        df.to_parquet(path)
+        self._save_meta(
+            CacheMeta(
+                symbol=sid,
+                source="fred",
+                first_date=series.index[0].strftime("%Y-%m-%d"),
+                last_date=series.index[-1].strftime("%Y-%m-%d"),
+                row_count=len(series),
+                last_fetched_at=datetime.now(timezone.utc).isoformat(),
+            )
+        )
+        return series, fallback_used
+
+
+def align_market_frame(
+    symbols: list[str],
+    start_date: str,
+    end_date: str,
+    warmup_days: int,
+    inflation_mode: str,
+    fixed_inflation_rate: float,
+    cash_yield_mode: str,
+    cache_mgr: ParquetCacheManager,
+    *,
+    offline_only: bool = False,
+) -> tuple[MarketFrame, AlignmentNotice]:
+    req_start_ts = pd.Timestamp(start_date)
+    req_end_ts = pd.Timestamp(end_date)
+    equity_symbols = sorted({s.strip().upper() for s in symbols if s.strip().upper() != CASH_SYMBOL})
+    if not equity_symbols:
+        raise ValueError("At least one non-CASH symbol is required to align market dates")
+
+    frames: dict[str, pd.DataFrame] = {
+        sym: cache_mgr.get_equity(sym, end_date=end_date, offline_only=offline_only)
+        for sym in equity_symbols
+    }
+
+    # Build intersected trading index across all symbols up to req_end_ts
+    common_index: pd.DatetimeIndex | None = None
+    for df in frames.values():
+        idx = df.index[df.index <= req_end_ts]
+        common_index = idx if common_index is None else common_index.intersection(idx)
+
+    if common_index is None or len(common_index) <= warmup_days:
+        raise ValueError(
+            f"Insufficient overlapping history for symbols {equity_symbols} "
+            f"with warmup_days={warmup_days}"
+        )
+
+    common_index = common_index.sort_values()
+    # Position of requested start_date in common_index
+    pos_req_start = int(common_index.searchsorted(req_start_ts, side="left"))
+    effective_start_idx = max(pos_req_start, warmup_days)
+    if effective_start_idx >= len(common_index):
+        raise ValueError("Effective start date exceeds available overlapping history")
+
+    # Trim leading excess history beyond warmup_days before effective_start_idx
+    keep_from = max(0, effective_start_idx - warmup_days)
+    aligned_dates = common_index[keep_from:]
+    effective_start_idx = effective_start_idx - keep_from
+
+    eff_start_str = aligned_dates[effective_start_idx].strftime("%Y-%m-%d")
+    eff_end_str = aligned_dates[-1].strftime("%Y-%m-%d")
+
+    trimmed_start = aligned_dates[effective_start_idx] > req_start_ts
+    trimmed_end = aligned_dates[-1] < req_end_ts
+
+    constraining_start: list[str] = []
+    if trimmed_start:
+        for sym, df in frames.items():
+            sym_dates = df.index
+            if len(sym_dates) > warmup_days and sym_dates[warmup_days] >= aligned_dates[effective_start_idx]:
+                constraining_start.append(sym)
+            elif sym_dates[0] > req_start_ts - pd.Timedelta(days=max(warmup_days * 2, 10)):
+                if sym not in constraining_start:
+                    constraining_start.append(sym)
+
+    constraining_end: list[str] = []
+    if trimmed_end:
+        for sym, df in frames.items():
+            if df.index[-1] <= aligned_dates[-1]:
+                constraining_end.append(sym)
+
+    symbol_frames: dict[str, SymbolFrame] = {}
+    for sym, df in frames.items():
+        sub = df.reindex(aligned_dates)
+        symbol_frames[sym] = SymbolFrame(
+            open=sub["Open"],
+            close=sub["Close"],
+            adj_close=sub["Adj Close"],
+            dividend=sub["Dividends"],
+        )
+
+    macro_fallback = False
+    # CPI index normalized to 1.0 at effective_start_idx
+    if inflation_mode == "none":
+        cpi_series = pd.Series(1.0, index=aligned_dates, dtype=float)
+    elif inflation_mode == "fixed_rate":
+        origin = aligned_dates[effective_start_idx]
+        elapsed_years = (aligned_dates - origin).days.to_numpy(dtype=float) / 365.25
+        cpi_vals = np.power(1.0 + fixed_inflation_rate, elapsed_years)
+        cpi_series = pd.Series(cpi_vals, index=aligned_dates, dtype=float)
+    else:
+        raw_cpi, fb_cpi = cache_mgr.get_macro("CPIAUCSL", offline_only=offline_only)
+        macro_fallback = macro_fallback or fb_cpi
+        union_idx = raw_cpi.index.union(aligned_dates).sort_values()
+        interp = raw_cpi.reindex(union_idx).interpolate(method="time").ffill().bfill()
+        cpi_aligned = interp.reindex(aligned_dates).astype(float)
+        base_cpi = float(cpi_aligned.iloc[effective_start_idx])
+        cpi_series = cpi_aligned / (base_cpi if base_cpi > 0.0 else 1.0)
+
+    # T-Bill annual rate (decimal, e.g. 0.04 for 4%)
+    raw_tbill, fb_tbill = cache_mgr.get_macro("DTB3", offline_only=offline_only)
+    macro_fallback = macro_fallback or fb_tbill
+    tbill_decimal = (raw_tbill / 100.0).reindex(raw_tbill.index.union(aligned_dates)).sort_values().ffill().bfill()
+    tbill_aligned = tbill_decimal.reindex(aligned_dates).fillna(0.0).astype(float)
+
+    notice_parts: list[str] = []
+    if trimmed_start:
+        notice_parts.append(
+            f"Start trimmed from {start_date} to {eff_start_str} (after {warmup_days}d warmup)"
+            + (f" due to {', '.join(constraining_start)}" if constraining_start else "")
+            + "."
+        )
+    if trimmed_end:
+        notice_parts.append(
+            f"End trimmed from {end_date} to {eff_end_str}"
+            + (f" due to {', '.join(constraining_end)}" if constraining_end else "")
+            + "."
+        )
+    if macro_fallback:
+        notice_parts.append("Macro series used bundled offline fallback snapshot.")
+
+    notice = AlignmentNotice(
+        requested_start_date=start_date,
+        requested_end_date=end_date,
+        effective_start_date=eff_start_str,
+        effective_end_date=eff_end_str,
+        warmup_days_applied=warmup_days,
+        trimmed_start=trimmed_start,
+        trimmed_end=trimmed_end,
+        constraining_start_symbols=sorted(constraining_start),
+        constraining_end_symbols=sorted(constraining_end),
+        macro_fallback_used=macro_fallback,
+        message=" ".join(notice_parts),
+    )
+
+    frame = MarketFrame(
+        dates=aligned_dates,
+        effective_start_idx=effective_start_idx,
+        symbols=symbol_frames,
+        cpi_index=cpi_series,
+        tbill_rate=tbill_aligned,
+    )
+    return frame, notice
