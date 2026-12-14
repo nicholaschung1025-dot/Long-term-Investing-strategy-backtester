@@ -263,7 +263,7 @@ def _compute_dca_amount(
             dd = portfolio_twr_dd
         else:
             sym = dca.drawdown_boost_symbol or ""
-            if sym and eval_idx >= start:
+            if sym in market.symbols and eval_idx >= start:
                 dd = indicator_cache.get_value(sym, "drawdown", None, eval_idx)
             else:
                 dd = 0.0
