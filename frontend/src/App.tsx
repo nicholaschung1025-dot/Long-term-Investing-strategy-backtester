@@ -1,0 +1,251 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { api, createDefaultConfig } from "./api/client";
+import type {
+  BacktestConfig,
+  BacktestRunResponse,
+  BenchmarkSpec,
+  CacheMeta,
+  ComparisonSetRecord,
+  MainTab,
+  RunSummaryRecord,
+  StrategyNode,
+  StrategyPreset,
+  StrategyRecord,
+  ThemeMode,
+} from "./api/types";
+import { AppShell } from "./components/AppShell";
+import { ensureNodeIds } from "./components/StrategyTreeEditor";
+import { ComparePage } from "./pages/ComparePage";
+import { LibraryDataPage } from "./pages/LibraryDataPage";
+import { StressTestPage } from "./pages/StressTestPage";
+import { WorkbenchPage } from "./pages/WorkbenchPage";
+
+const INITIAL_TREE: StrategyNode = ensureNodeIds({
+  type: "weight",
+  method: "specified",
+  weights: [0.6, 0.4],
+  children: [
+    { type: "asset", symbol: "SPY" },
+    { type: "asset", symbol: "AGG" },
+  ],
+});
+
+export const App: React.FC = () => {
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem("folio-theme");
+    return saved === "dark" ? "dark" : "light";
+  });
+  const [activeTab, setActiveTab] = useState<MainTab>("workbench");
+  const [presets, setPresets] = useState<StrategyPreset[]>([]);
+  const [selectedPresetId, setSelectedPresetId] = useState<string>("");
+  const [savedStrategies, setSavedStrategies] = useState<StrategyRecord[]>([]);
+  const [comparisonSets, setComparisonSets] = useState<ComparisonSetRecord[]>([]);
+  const [tickers, setTickers] = useState<CacheMeta[]>([]);
+  const [runs, setRuns] = useState<RunSummaryRecord[]>([]);
+
+  const [strategyName, setStrategyName] = useState("60/40 Classic");
+  const [tree, setTree] = useState<StrategyNode>(INITIAL_TREE);
+  const [config, setConfig] = useState<BacktestConfig>(() => createDefaultConfig());
+  const [benchmarks, setBenchmarks] = useState<BenchmarkSpec[]>([
+    { kind: "ticker", value: "SPY", label: "SPY" },
+  ]);
+
+  const [offlineOnly, setOfflineOnly] = useState(false);
+  const [isRunning, setIsRunning] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [runResult, setRunResult] = useState<BacktestRunResponse | null>(null);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("folio-theme", theme);
+  }, [theme]);
+
+  const refreshMetadata = useCallback(async () => {
+    const [p, s, cs, t, r] = await Promise.all([
+      api.listPresets(),
+      api.listStrategies(),
+      api.listComparisonSets(),
+      api.listTickers(),
+      api.listRuns(),
+    ]);
+    setPresets(p);
+    setSavedStrategies(s);
+    setComparisonSets(cs);
+    setTickers(t);
+    setRuns(r);
+    return { presets: p, tickers: t };
+  }, []);
+
+  const executeBacktest = useCallback(
+    async (override?: { name?: string; tree?: StrategyNode; config?: BacktestConfig }) => {
+      setIsRunning(true);
+      setStatusError(null);
+      try {
+        const activeName = override?.name ?? strategyName;
+        const activeTree = override?.tree ?? tree;
+        const activeCfg = override?.config ?? config;
+        const res = await api.runBacktest({
+          strategies: [{ name: activeName, tree: activeTree }],
+          benchmarks,
+          config: activeCfg,
+          offline_only: offlineOnly,
+          save_snapshot: true,
+          title: activeName,
+        });
+        setRunResult(res);
+        const r = await api.listRuns();
+        setRuns(r);
+      } catch (e) {
+        setStatusError(e instanceof Error ? e.message : "Backtest failed");
+      } finally {
+        setIsRunning(false);
+      }
+    },
+    [strategyName, tree, config, benchmarks, offlineOnly],
+  );
+
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const { presets: loadedPresets } = await refreshMetadata();
+        if (!mounted || !loadedPresets.length) return;
+        const first = loadedPresets[0];
+        const hydrated = ensureNodeIds(first.tree);
+        setSelectedPresetId(first.id);
+        setStrategyName(first.name);
+        setTree(hydrated);
+        setConfig(first.default_config);
+      } catch (e) {
+        if (mounted) setStatusError(e instanceof Error ? e.message : "Backend unreachable");
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [refreshMetadata]);
+
+  const handleSelectPreset = (id: string) => {
+    setSelectedPresetId(id);
+    if (!id) return;
+    const preset = presets.find((p) => p.id === id);
+    if (!preset) return;
+    const hydrated = ensureNodeIds(preset.tree);
+    setStrategyName(preset.name);
+    setTree(hydrated);
+    setConfig(preset.default_config);
+  };
+
+  const handleSaveStrategy = async () => {
+    setIsSaving(true);
+    setStatusError(null);
+    try {
+      await api.createStrategy({
+        name: strategyName.trim() || "Custom Strategy",
+        description: "Saved from FOLIO Workbench",
+        tree,
+        default_config: config,
+        tags: ["custom"],
+      });
+      await refreshMetadata();
+    } catch (e) {
+      setStatusError(e instanceof Error ? e.message : "Save failed");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <AppShell
+      activeTab={activeTab}
+      onTabChange={setActiveTab}
+      theme={theme}
+      onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+      presets={presets}
+      selectedPresetId={selectedPresetId}
+      onSelectPreset={handleSelectPreset}
+      startDate={config.start_date ?? ""}
+      endDate={config.end_date ?? ""}
+      onStartDateChange={(val) => setConfig((c) => ({ ...c, start_date: val || null }))}
+      onEndDateChange={(val) => setConfig((c) => ({ ...c, end_date: val || null }))}
+      offlineOnly={offlineOnly}
+      onToggleOffline={() => setOfflineOnly((o) => !o)}
+      isRunning={isRunning}
+      onRunBacktest={() => void executeBacktest()}
+      alignmentNotice={runResult?.alignment_notice ?? null}
+      statusError={statusError}
+    >
+      {activeTab === "workbench" && (
+        <WorkbenchPage
+          strategyName={strategyName}
+          onStrategyNameChange={(n) => {
+            setStrategyName(n);
+            setSelectedPresetId("");
+          }}
+          tree={tree}
+          onTreeChange={(next) => {
+            setTree(next);
+            setSelectedPresetId("");
+          }}
+          config={config}
+          onConfigChange={setConfig}
+          benchmarks={benchmarks}
+          onBenchmarksChange={setBenchmarks}
+          runResult={runResult}
+          theme={theme}
+          onSaveStrategy={() => void handleSaveStrategy()}
+          isSaving={isSaving}
+        />
+      )}
+
+      {activeTab === "compare" && (
+        <ComparePage
+          presets={presets}
+          savedStrategies={savedStrategies}
+          comparisonSets={comparisonSets}
+          currentName={strategyName}
+          currentTree={tree}
+          sharedConfig={config}
+          offlineOnly={offlineOnly}
+          theme={theme}
+          onRefreshSets={() => void refreshMetadata()}
+        />
+      )}
+
+      {activeTab === "stress" && (
+        <StressTestPage
+          strategyName={strategyName}
+          tree={tree}
+          config={config}
+          offlineOnly={offlineOnly}
+          theme={theme}
+        />
+      )}
+
+      {activeTab === "library" && (
+        <LibraryDataPage
+          tickers={tickers}
+          presets={presets}
+          savedStrategies={savedStrategies}
+          runs={runs}
+          onRefreshAll={async () => {
+            await refreshMetadata();
+          }}
+          onLoadStrategy={(name, item) => {
+            setStrategyName(name);
+            setTree(ensureNodeIds(item.tree));
+            setConfig(item.default_config);
+            setSelectedPresetId("is_preset" in item && !item.is_preset ? "" : item.id);
+            setActiveTab("workbench");
+          }}
+          onLoadRun={async (runId) => {
+            const loaded = await api.getRun(runId);
+            setRunResult(loaded);
+            setActiveTab("workbench");
+          }}
+        />
+      )}
+    </AppShell>
+  );
+};

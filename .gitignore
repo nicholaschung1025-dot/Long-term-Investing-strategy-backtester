@@ -9,6 +9,7 @@ data_cache/runs/
 data_cache/*.db
 data_cache/*.db-wal
 data_cache/*.db-shm
+data_cache/meta.json
 frontend/node_modules/
 frontend/dist/
 .superpowers/
