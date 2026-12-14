@@ -90,18 +90,16 @@ def make_result(
 def build_dca_result(
     dates: pd.DatetimeIndex,
     returns: np.ndarray,
-    contribution_indices: list[int],
+    contributions: dict[int, float],
     *,
     initial: float = 1_000.0,
-    amount: float = 100.0,
 ) -> SimulationResult:
     n = len(dates)
-    contributions = set(contribution_indices)
     external = [0.0] * n
     nav = np.zeros(n)
     value = initial
     for index in range(n):
-        cashflow = amount if index in contributions else 0.0
+        cashflow = float(contributions.get(index, 0.0))
         external[index] = cashflow
         value = value * (1.0 + returns[index]) + cashflow
         nav[index] = value
@@ -110,7 +108,7 @@ def build_dca_result(
         returns,
         nav,
         external=external,
-        total_contributed=initial + amount * len(contributions),
+        total_contributed=initial + sum(contributions.values()),
     )
 
 
@@ -123,16 +121,25 @@ def test_twr_vs_xirr_separation_and_brent_fallback() -> None:
     dates = pd.bdate_range("2010-01-04", periods=2520)
     calendar_years = (dates[-1] - dates[0]).days / 365.25
     daily = 1.10 ** (calendar_years / (len(dates) - 1)) - 1.0
-    phase = np.sin(2.0 * math.pi * np.arange(len(dates)) / 126.0)
+    phase = np.sin(2.0 * math.pi * np.arange(len(dates)) / 40.0)
     returns = daily + 0.01 * phase
     returns[0] = 0.0
 
-    troughs = [126 * k + 94 for k in range(1, 20)]
-    peaks = [126 * k + 31 for k in range(1, 20)]
+    # Same contribution dates, same total invested: only the *concentration*
+    # between cycle troughs (200) and peaks (50) differs.
+    contribution_days = list(range(10, len(dates) - 1, 20))
+    low_weights = {
+        day: (200.0 if ((day - 10) // 20) % 2 == 1 else 50.0)
+        for day in contribution_days
+    }
+    high_weights = {
+        day: (200.0 if ((day - 10) // 20) % 2 == 0 else 50.0)
+        for day in contribution_days
+    }
     market = make_market(dates)
 
-    buy_low = compute_metrics(build_dca_result(dates, returns, troughs), market)
-    buy_high = compute_metrics(build_dca_result(dates, returns, peaks), market)
+    buy_low = compute_metrics(build_dca_result(dates, returns, low_weights), market)
+    buy_high = compute_metrics(build_dca_result(dates, returns, high_weights), market)
 
     # TWR is cashflow-timing agnostic: both geometries see the same strategy.
     assert buy_low.twr_cagr_nominal == pytest.approx(
