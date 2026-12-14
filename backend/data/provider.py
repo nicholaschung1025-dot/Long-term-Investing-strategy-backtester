@@ -286,9 +286,11 @@ class CsvImportProvider:
                 dividend_at = 0.0
             split_at = splits[i + 1]
             split_factor = split_at if np.isfinite(split_at) and split_at > 0 else 1.0
-            denom = close[i + 1] * split_factor
-            if denom <= 0.0:
+            next_close = close[i + 1]
+            if next_close <= 0 or not np.isfinite(next_close):
                 adj[i] = adj[i + 1]
                 continue
-            adj[i] = adj[i + 1] * ((prev_close - dividend_at) / denom)
+            # total-return ratio: price move from i to i+1, net of the dividend
+            # paid at i+1, then undoing any split at i+1.
+            adj[i] = adj[i + 1] * ((prev_close - dividend_at) / next_close) / split_factor
         return pd.Series(adj, index=frame.index, name="Adj Close")

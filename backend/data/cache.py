@@ -54,7 +54,6 @@ class ParquetCacheManager:
         cache_dir: Path,
         provider: DataProvider,
         fred: FredProvider,
-        *,
         freshness_days: int = 1,
         meta_reader: Callable[[str], CacheMeta | None] | None = None,
         meta_writer: Callable[[CacheMeta], None] | None = None,
@@ -110,24 +109,18 @@ class ParquetCacheManager:
     def _macro_path(self, series_id: str) -> Path:
         return self.macro_dir / f"{series_id.upper()}.parquet"
 
-    def _is_fresh(self, meta: CacheMeta | None, end_date: str | None) -> bool:
+    def _is_fresh(self, meta: CacheMeta | None, end_date: str | None = None) -> bool:
+        """Freshness is calendar-age based (``freshness_days`` since last fetch)."""
         if meta is None:
             return False
         now = datetime.now(timezone.utc)
         try:
             fetched = datetime.fromisoformat(meta.last_fetched_at)
-            if fetched.tzinfo is None:
-                fetched = fetched.replace(tzinfo=timezone.utc)
         except ValueError:
             return False
-        if (now - fetched) > timedelta(days=self.freshness_days):
-            return False
-        if end_date is not None and meta.last_date < end_date:
-            today_str = now.strftime("%Y-%m-%d")
-            if end_date <= today_str and meta.last_date < end_date:
-                # Only stale if fetched before requested end_date
-                return fetched.strftime("%Y-%m-%d") >= end_date
-        return True
+        if fetched.tzinfo is None:
+            fetched = fetched.replace(tzinfo=timezone.utc)
+        return (now - fetched) <= timedelta(days=self.freshness_days)
 
     def _write_equity(
         self, symbol: str, df: pd.DataFrame, source: Literal["yfinance", "csv"]
@@ -181,16 +174,24 @@ class ParquetCacheManager:
             delta = normalize_equity_frame(
                 self.provider.fetch_equity_history(sym, start=delta_start, end=end_date)
             )
-            # Detect any new stock split in the delta window -> full refetch
-            new_rows = delta[delta.index > last_ts]
-            split_triggered = (
-                (not delta.empty and (delta["Stock Splits"].abs() > 1e-9).any())
-                and not new_rows.empty
+            # Detect any stock split in the delta window (new or overlapping rows):
+            # it invalidates every previously stored split-adjusted price.
+            overlap = delta[delta.index >= last_ts]
+            split_triggered = not overlap.empty and bool(
+                (overlap["Stock Splits"].abs() > 1e-9).any()
             )
-            if split_triggered or delta.empty:
+            if split_triggered:
                 full = self.provider.fetch_equity_history(sym, start="1970-01-01", end=end_date)
                 self._write_equity(sym, full, "yfinance")
                 return normalize_equity_frame(full)
+
+            if delta.empty or delta.index.max() <= last_ts:
+                self._save_meta(
+                    meta.model_copy(
+                        update={"last_fetched_at": datetime.now(timezone.utc).isoformat()}
+                    )
+                )
+                return existing
 
             combined = pd.concat([existing, delta])
             combined = combined[~combined.index.duplicated(keep="last")].sort_index()
@@ -268,7 +269,6 @@ def align_market_frame(
     fixed_inflation_rate: float,
     cash_yield_mode: str,
     cache_mgr: ParquetCacheManager,
-    *,
     offline_only: bool = False,
 ) -> tuple[MarketFrame, AlignmentNotice]:
     req_start_ts = pd.Timestamp(start_date)

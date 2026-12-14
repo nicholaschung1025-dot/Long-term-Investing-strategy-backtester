@@ -1,0 +1,411 @@
+"""Backtest execution, comparison, Monte Carlo, sweep, and run snapshot endpoints."""
+
+from __future__ import annotations
+
+import csv
+import io
+from typing import Any, Literal
+
+import pandas as pd
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+from backend.data.cache import AlignmentNotice, align_market_frame
+from backend.engine.analytics import (
+    CalendarYearRow,
+    CrisisStats,
+    RollingWindowStats,
+    compute_calendar_matrix,
+    compute_crisis_breakdown,
+    compute_rolling_returns,
+)
+from backend.engine.ast import StrategyNode, get_builtin_presets, validate_strategy_tree
+from backend.engine.config import BacktestConfig, RebalanceConfig
+from backend.engine.metrics import MetricsSummary, compute_metrics
+from backend.engine.montecarlo import MonteCarloRequest, MonteCarloResult, run_monte_carlo
+from backend.engine.simulator import MarketFrame, SimulationResult, run_simulation
+from backend.engine.sweep import SweepRequest, SweepResult, run_parameter_sweep
+from backend.storage.db import RunSummaryRecord
+
+from .routes_data import get_ctx
+
+router = APIRouter(prefix="/api/v1", tags=["backtest"])
+
+
+class StrategyRunSpec(BaseModel):
+    name: str = Field(min_length=1)
+    strategy_id: str | None = None
+    tree: dict[str, Any]
+    rebalance_override: RebalanceConfig | None = None
+
+
+class BenchmarkSpec(BaseModel):
+    kind: Literal["ticker", "preset"] = "ticker"
+    value: str = Field(min_length=1)
+    label: str | None = None
+
+
+class BacktestRunRequest(BaseModel):
+    strategies: list[StrategyRunSpec] = Field(default_factory=list, max_length=4)
+    benchmarks: list[BenchmarkSpec] = Field(default_factory=list, max_length=2)
+    config: BacktestConfig | None = None
+    comparison_set_id: str | None = None
+    offline_only: bool | None = None
+    save_snapshot: bool = False
+    title: str | None = None
+
+
+class SingleStrategyResult(BaseModel):
+    name: str
+    metrics: MetricsSummary
+    simulation: SimulationResult
+    rolling_returns: dict[str, RollingWindowStats | Literal["insufficient_history"]]
+    calendar_matrix: list[CalendarYearRow]
+    crisis_breakdown: list[CrisisStats]
+
+
+class BacktestRunResponse(BaseModel):
+    run_id: str | None = None
+    alignment_notice: AlignmentNotice
+    dates: list[str]
+    strategies: list[SingleStrategyResult]
+    benchmarks: list[SingleStrategyResult]
+
+
+class MonteCarloApiRequest(BaseModel):
+    tree: dict[str, Any]
+    config: BacktestConfig
+    monte_carlo: MonteCarloRequest = Field(default_factory=MonteCarloRequest)
+    offline_only: bool | None = None
+
+
+class MonteCarloApiResponse(BaseModel):
+    alignment_notice: AlignmentNotice
+    result: MonteCarloResult
+
+
+class SweepApiRequest(BaseModel):
+    tree: dict[str, Any]
+    config: BacktestConfig
+    sweep: SweepRequest
+    offline_only: bool | None = None
+
+
+class SweepApiResponse(BaseModel):
+    alignment_notice: AlignmentNotice
+    result: SweepResult
+
+
+def _resolve_preset(value: str):
+    key = value.strip().lower()
+    for preset in get_builtin_presets():
+        if preset.id.lower() == key or preset.name.lower() == key:
+            return preset
+    raise HTTPException(status_code=404, detail=f"Benchmark preset not found: {value}")
+
+
+def _build_single_result(
+    name: str,
+    sim: SimulationResult,
+    market: MarketFrame,
+    initial_capital: float,
+    benchmark_twr: pd.Series | None,
+) -> SingleStrategyResult:
+    metrics = compute_metrics(sim, market, initial_capital=initial_capital)
+    dates_idx = pd.DatetimeIndex(sim.dates)
+    twr_series = pd.Series(sim.twr_daily_returns, index=dates_idx, dtype=float)
+    return SingleStrategyResult(
+        name=name,
+        metrics=metrics,
+        simulation=sim,
+        rolling_returns=compute_rolling_returns(
+            twr_series, dates_idx, benchmark_twr_daily=benchmark_twr, active_until=sim.active_until
+        ),
+        calendar_matrix=compute_calendar_matrix(twr_series, dates_idx),
+        crisis_breakdown=compute_crisis_breakdown(
+            twr_series, dates_idx, benchmark_twr_daily=benchmark_twr
+        ),
+    )
+
+
+@router.post("/backtest/run", response_model=BacktestRunResponse)
+def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunResponse:
+    ctx = get_ctx(request)
+    offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
+
+    strategies_spec = list(payload.strategies)
+    benchmarks_spec = list(payload.benchmarks)
+    shared_config = payload.config
+
+    if payload.comparison_set_id is not None:
+        comp = ctx.db.get_comparison_set(payload.comparison_set_id)
+        if comp is None:
+            raise HTTPException(status_code=404, detail="Comparison set not found")
+        if not strategies_spec:
+            for sid in comp.strategy_ids:
+                rec = ctx.db.get_strategy(sid)
+                if rec is None:
+                    raise HTTPException(status_code=404, detail=f"Strategy {sid} not found")
+                strategies_spec.append(
+                    StrategyRunSpec(name=rec.name, strategy_id=rec.id, tree=rec.tree)
+                )
+        if not benchmarks_spec and comp.benchmarks:
+            benchmarks_spec = [BenchmarkSpec.model_validate(b) for b in comp.benchmarks]
+        if shared_config is None:
+            shared_config = BacktestConfig.model_validate(comp.shared_config)
+
+    if not strategies_spec:
+        raise HTTPException(status_code=422, detail="At least one strategy is required")
+    if shared_config is None:
+        raise HTTPException(status_code=422, detail="Backtest config is required")
+
+    all_symbols: set[str] = set()
+    max_warmup = 0
+
+    validated_strategies: list[tuple[str, StrategyNode, BacktestConfig]] = []
+    for spec in strategies_spec:
+        try:
+            val = validate_strategy_tree(spec.tree)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        all_symbols.update(val.symbols)
+        max_warmup = max(max_warmup, val.max_warmup_days)
+        cfg = (
+            shared_config.model_copy(update={"rebalance": spec.rebalance_override})
+            if spec.rebalance_override is not None
+            else shared_config
+        )
+        validated_strategies.append((spec.name, val.tree, cfg))
+
+    if shared_config.dca.drawdown_boost_symbol:
+        all_symbols.add(shared_config.dca.drawdown_boost_symbol)
+
+    validated_benchmarks: list[tuple[str, StrategyNode, BacktestConfig]] = []
+    for b in benchmarks_spec:
+        if b.kind == "preset":
+            preset = _resolve_preset(b.value)
+            val = validate_strategy_tree(preset.tree)
+            all_symbols.update(val.symbols)
+            max_warmup = max(max_warmup, val.max_warmup_days)
+            # Preset benchmark preserves its own rebalance frequency while sharing cashflows/dates/costs
+            b_cfg = shared_config.model_copy(
+                update={"rebalance": preset.default_config.rebalance}
+            )
+            validated_benchmarks.append((b.label or preset.name, val.tree, b_cfg))
+        else:
+            sym = b.value.strip().upper()
+            val = validate_strategy_tree({"type": "asset", "symbol": sym})
+            all_symbols.update(val.symbols)
+            validated_benchmarks.append((b.label or sym, val.tree, shared_config))
+
+    try:
+        market, notice = align_market_frame(
+            symbols=sorted(all_symbols),
+            start_date=shared_config.start_date,
+            end_date=shared_config.end_date,
+            warmup_days=max_warmup,
+            inflation_mode=shared_config.inflation_mode,
+            fixed_inflation_rate=shared_config.fixed_inflation_rate,
+            cash_yield_mode=shared_config.cash_yield_mode,
+            cache_mgr=ctx.cache_mgr,
+            offline_only=offline,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    bench_sims: list[tuple[str, SimulationResult, BacktestConfig]] = [
+        (name, run_simulation(tree, cfg, market), cfg)
+        for name, tree, cfg in validated_benchmarks
+    ]
+    primary_bench_twr: pd.Series | None = None
+    if bench_sims and bench_sims[0][1].dates:
+        b0 = bench_sims[0][1]
+        primary_bench_twr = pd.Series(
+            b0.twr_daily_returns, index=pd.DatetimeIndex(b0.dates), dtype=float
+        )
+
+    strategy_results = [
+        _build_single_result(
+            name,
+            run_simulation(tree, cfg, market),
+            market,
+            cfg.initial_capital,
+            primary_bench_twr,
+        )
+        for name, tree, cfg in validated_strategies
+    ]
+    benchmark_results = [
+        _build_single_result(name, sim, market, cfg.initial_capital, None)
+        for name, sim, cfg in bench_sims
+    ]
+
+    dates = strategy_results[0].simulation.dates if strategy_results else []
+    response = BacktestRunResponse(
+        run_id=None,
+        alignment_notice=notice,
+        dates=dates,
+        strategies=strategy_results,
+        benchmarks=benchmark_results,
+    )
+
+    if payload.save_snapshot:
+        run_type = "comparison" if len(strategy_results) > 1 or benchmark_results else "single"
+        title = payload.title or (
+            " vs ".join(s.name for s in strategy_results)
+        )
+        primary_metrics = strategy_results[0].metrics.model_dump()
+        rec = ctx.db.save_run(
+            run_type=run_type,
+            title=title,
+            request_dict=payload.model_dump(),
+            summary_dict={
+                "alignment_notice": notice.model_dump(),
+                "primary_metrics": primary_metrics,
+                "strategy_names": [s.name for s in strategy_results],
+            },
+            full_result_dict=response.model_dump(),
+            strategy_id=strategies_spec[0].strategy_id if len(strategies_spec) == 1 else None,
+        )
+        response.run_id = rec.id
+
+    return response
+
+
+@router.post("/backtest/monte-carlo", response_model=MonteCarloApiResponse)
+def run_monte_carlo_endpoint(
+    payload: MonteCarloApiRequest, request: Request
+) -> MonteCarloApiResponse:
+    ctx = get_ctx(request)
+    offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
+    try:
+        val = validate_strategy_tree(payload.tree)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    symbols = set(val.symbols)
+    if payload.config.dca.drawdown_boost_symbol:
+        symbols.add(payload.config.dca.drawdown_boost_symbol)
+
+    try:
+        market, notice = align_market_frame(
+            symbols=sorted(symbols),
+            start_date=payload.config.start_date,
+            end_date=payload.config.end_date,
+            warmup_days=val.max_warmup_days,
+            inflation_mode=payload.config.inflation_mode,
+            fixed_inflation_rate=payload.config.fixed_inflation_rate,
+            cash_yield_mode=payload.config.cash_yield_mode,
+            cache_mgr=ctx.cache_mgr,
+            offline_only=offline,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    sim = run_simulation(val.tree, payload.config, market)
+    mc = run_monte_carlo(sim, market, payload.config, payload.monte_carlo)
+    return MonteCarloApiResponse(alignment_notice=notice, result=mc)
+
+
+@router.post("/backtest/sweep", response_model=SweepApiResponse)
+def run_sweep_endpoint(payload: SweepApiRequest, request: Request) -> SweepApiResponse:
+    ctx = get_ctx(request)
+    offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
+    try:
+        val = validate_strategy_tree(payload.tree)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    captured_notice: list[AlignmentNotice] = []
+
+    def _loader(symbols: list[str], max_warmup: int) -> MarketFrame:
+        frame, notice = align_market_frame(
+            symbols=symbols,
+            start_date=payload.config.start_date,
+            end_date=payload.config.end_date,
+            warmup_days=max_warmup,
+            inflation_mode=payload.config.inflation_mode,
+            fixed_inflation_rate=payload.config.fixed_inflation_rate,
+            cash_yield_mode=payload.config.cash_yield_mode,
+            cache_mgr=ctx.cache_mgr,
+            offline_only=offline,
+        )
+        captured_notice.append(notice)
+        return frame
+
+    try:
+        sweep_res = run_parameter_sweep(val.tree, payload.config, _loader, payload.sweep)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return SweepApiResponse(alignment_notice=captured_notice[-1], result=sweep_res)
+
+
+@router.get("/runs", response_model=list[RunSummaryRecord])
+def list_runs(request: Request, limit: int = Query(default=50, ge=1, le=200)) -> list[RunSummaryRecord]:
+    return get_ctx(request).db.list_runs(limit=limit)
+
+
+@router.get("/runs/{run_id}")
+def get_run(run_id: str, request: Request) -> dict[str, Any]:
+    run = get_ctx(request).db.get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run snapshot not found")
+    return run
+
+
+@router.delete("/runs/{run_id}")
+def delete_run(run_id: str, request: Request) -> dict[str, bool]:
+    if not get_ctx(request).db.delete_run(run_id):
+        raise HTTPException(status_code=404, detail="Run snapshot not found")
+    return {"deleted": True}
+
+
+@router.get("/runs/{run_id}/export")
+def export_run(
+    run_id: str,
+    request: Request,
+    format: Literal["csv", "json"] = Query(default="csv"),
+):
+    run = get_ctx(request).db.get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run snapshot not found")
+
+    if format == "json":
+        return JSONResponse(
+            content=run,
+            headers={"Content-Disposition": f'attachment; filename="run_{run_id}.json"'},
+        )
+
+    strategies = run.get("result", {}).get("strategies", [])
+    ledger = strategies[0].get("simulation", {}).get("ledger", []) if strategies else []
+
+    buf = io.StringIO()
+    fieldnames = [
+        "date",
+        "event_type",
+        "symbol",
+        "shares_delta",
+        "price",
+        "gross_amount",
+        "tax",
+        "fee_slippage",
+        "net_cash_impact",
+        "notes",
+    ]
+    writer = csv.DictWriter(buf, fieldnames=fieldnames)
+    writer.writeheader()
+    for row in ledger:
+        writer.writerow({k: row.get(k, "") for k in fieldnames})
+
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="ledger_{run_id}.csv"'},
+    )
