@@ -1,0 +1,14 @@
+.venv/
+.opencode/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+data_cache/market/
+data_cache/macro/
+data_cache/runs/
+data_cache/*.db
+data_cache/*.db-wal
+data_cache/*.db-shm
+frontend/node_modules/
+frontend/dist/
+.superpowers/
