@@ -123,6 +123,21 @@ export const ComparePage: React.FC<ComparePageProps> = ({
         }
       : item;
 
+  const scaledStrategies = useMemo(
+    () => (result ? result.strategies.map(scaleItem) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [result, base100],
+  );
+  const scaledBenchmarks = useMemo(
+    () => (result ? result.benchmarks.map(scaleItem) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [result, base100],
+  );
+  const primaryCrises = useMemo(
+    () => result?.strategies[0]?.crisis_breakdown ?? [],
+    [result],
+  );
+
   // Effective span per compared item (strategies + benchmarks), from the non-empty
   // nav_nominal span on the shared date axis, falling back to active_until for the end.
   const DAY_MS = 1000 * 60 * 60 * 24;
@@ -497,12 +512,12 @@ export const ComparePage: React.FC<ComparePageProps> = ({
             </div>
             <EquityDrawdownChart
               dates={result.dates}
-              strategies={result.strategies.map(scaleItem)}
-              benchmarks={result.benchmarks.map(scaleItem)}
+              strategies={scaledStrategies}
+              benchmarks={scaledBenchmarks}
               theme={theme}
               inflationAdjusted={inflationAdjusted}
               logScale={logScale}
-              crises={result.strategies[0]?.crisis_breakdown ?? []}
+              crises={primaryCrises}
               valueFormat={base100 ? "index" : "currency"}
             />
           </div>

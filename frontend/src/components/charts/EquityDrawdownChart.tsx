@@ -145,6 +145,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
         yAxisIndex: 0,
         showSymbol: false,
         smooth: false,
+        sampling: "lttb",
         lineStyle: { width: idx === 0 ? 2.2 : 1.7, color },
         itemStyle: { color },
         areaStyle:
@@ -174,6 +175,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
         xAxisIndex: 1,
         yAxisIndex: 1,
         showSymbol: false,
+        sampling: "lttb",
         lineStyle: { width: idx === 0 ? 1.5 : 1.2, color: idx === 0 ? tokens.seriesDrawdown : color },
         itemStyle: { color: idx === 0 ? tokens.seriesDrawdown : color },
         areaStyle: idx === 0 ? { color: tokens.seriesDrawdownFill } : undefined,
@@ -189,6 +191,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
         xAxisIndex: 0,
         yAxisIndex: 0,
         showSymbol: false,
+        sampling: "lttb",
         lineStyle: { width: 1.3, type: "dotted", color: tokens.seriesReal },
         itemStyle: { color: tokens.seriesReal },
         data: strategies[0].simulation.nav_real,
@@ -204,6 +207,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
         xAxisIndex: 0,
         yAxisIndex: 0,
         showSymbol: false,
+        sampling: "lttb",
         lineStyle: { width: 1.4, type: "dashed", color: bmColor },
         itemStyle: { color: bmColor },
         data: values,
@@ -218,6 +222,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
 
     return {
       animationDuration: 350,
+      animationDurationUpdate: 0,
       backgroundColor: "transparent",
       tooltip: {
         trigger: "axis",
@@ -316,12 +321,14 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
         {
           type: "inside",
           xAxisIndex: [0, 1],
+          throttle: 0,
           startValue,
           endValue,
         },
         {
           type: "slider",
           xAxisIndex: [0, 1],
+          throttle: 0,
           height: 18,
           bottom: 4,
           borderColor: tokens.hairline,

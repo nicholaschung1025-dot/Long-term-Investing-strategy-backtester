@@ -98,6 +98,10 @@ export const EChartBox: React.FC<EChartBoxProps> = ({
 
   const hoverCbRef = useRef(onAxisDateHover);
   const brushCbRef = useRef(onBrushRange);
+  const xDatesRef = useRef<string[]>([]);
+  const isPointerDownRef = useRef(false);
+  const hoverRafRef = useRef(0);
+  const lastHoverDateRef = useRef<string | null>(null);
   hoverCbRef.current = onAxisDateHover;
   brushCbRef.current = onBrushRange;
 
@@ -120,22 +124,41 @@ export const EChartBox: React.FC<EChartBoxProps> = ({
     chartRef.current = chart;
     onInit?.(chart);
 
+    const scheduleHover = (date: string | null) => {
+      if (date === lastHoverDateRef.current) return;
+      lastHoverDateRef.current = date;
+      if (hoverRafRef.current) cancelAnimationFrame(hoverRafRef.current);
+      hoverRafRef.current = requestAnimationFrame(() => {
+        hoverRafRef.current = 0;
+        hoverCbRef.current?.(date);
+      });
+    };
+
     const handleAxisPointer = (params: unknown) => {
+      if (isPointerDownRef.current || !hoverCbRef.current) return;
       const p = params as { axesInfo?: { value?: number | string; axisDim?: string }[] };
       const xInfo = p?.axesInfo?.find((a) => a.axisDim === "x");
       if (xInfo && xInfo.value !== undefined) {
-        const opt = chart.getOption() as { xAxis?: { data?: string[] }[] };
         const idx = typeof xInfo.value === "number" ? xInfo.value : Number(xInfo.value);
-        const dates = opt?.xAxis?.[0]?.data;
+        const dates = xDatesRef.current;
         if (dates && Number.isInteger(idx) && idx >= 0 && idx < dates.length) {
-          hoverCbRef.current?.(dates[idx]);
+          scheduleHover(dates[idx]);
           return;
         }
       }
     };
 
     const handleGlobalOut = () => {
-      hoverCbRef.current?.(null);
+      if (isPointerDownRef.current) return;
+      scheduleHover(null);
+    };
+
+    const handlePointerDown = () => {
+      isPointerDownRef.current = true;
+    };
+
+    const handlePointerUp = () => {
+      isPointerDownRef.current = false;
     };
 
     const handleBrushSelected = (params: unknown) => {
@@ -148,6 +171,9 @@ export const EChartBox: React.FC<EChartBoxProps> = ({
       }
     };
 
+    el.addEventListener("pointerdown", handlePointerDown, { passive: true });
+    window.addEventListener("pointerup", handlePointerUp, { passive: true });
+    window.addEventListener("pointercancel", handlePointerUp, { passive: true });
     chart.on("updateAxisPointer", handleAxisPointer);
     chart.on("globalout", handleGlobalOut);
     chart.on("brushEnd", handleBrushSelected);
@@ -158,6 +184,10 @@ export const EChartBox: React.FC<EChartBoxProps> = ({
     ro.observe(el);
 
     return () => {
+      if (hoverRafRef.current) cancelAnimationFrame(hoverRafRef.current);
+      el.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerUp);
       ro.disconnect();
       chart.off("updateAxisPointer", handleAxisPointer);
       chart.off("globalout", handleGlobalOut);
@@ -173,6 +203,9 @@ export const EChartBox: React.FC<EChartBoxProps> = ({
     const chart = chartRef.current;
     if (!chart) return;
     if (needsGL && !glReady) return;
+    const xAxisOpt = (option as { xAxis?: { data?: unknown } | Array<{ data?: unknown }> }).xAxis;
+    const xList = Array.isArray(xAxisOpt) ? xAxisOpt[0]?.data : xAxisOpt?.data;
+    xDatesRef.current = Array.isArray(xList) ? (xList as string[]) : [];
     chart.setOption(option, { notMerge: true, lazyUpdate: false });
     if (enableLineXBrush) {
       chart.dispatchAction({
