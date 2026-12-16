@@ -14,6 +14,7 @@ import { RollingCrisisView } from "../components/RollingCrisisView";
 import { StrategyTreeEditor } from "../components/StrategyTreeEditor";
 import { AllocationChart } from "../components/charts/AllocationChart";
 import { EquityDrawdownChart } from "../components/charts/EquityDrawdownChart";
+import { MonthlyReturnHeatmap } from "../components/charts/MonthlyReturnHeatmap";
 import { fmtCurrency, fmtNum, fmtPct, fmtVarianceUsd } from "../utils/format";
 import { findActiveInterval } from "../utils/intervals";
 
@@ -119,6 +120,14 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
     }
   };
 
+  const diagnostics = primary?.simulation.diagnostics ?? null;
+  const hasHeatmapData =
+    (primary?.simulation.monthly_returns?.length ?? 0) > 0 ||
+    (!!primary &&
+      !!runResult &&
+      runResult.dates.length > 0 &&
+      primary.simulation.nav_nominal.length === runResult.dates.length);
+
   return (
     <div className="workbench-split">
       {/* Left Rail: Living Strategy Tree + Parameters */}
@@ -214,6 +223,37 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
               inflationAdjusted={inflationAdjusted}
             />
 
+            {diagnostics && diagnostics.blocked_entries > 0 && (
+              <div
+                role="alert"
+                style={{
+                  margin: "10px 14px 0",
+                  padding: "10px 14px",
+                  borderRadius: 8,
+                  border: "1px solid var(--warning)",
+                  background: "color-mix(in srgb, var(--warning) 10%, var(--bg-surface-elevated))",
+                  color: "var(--text-primary)",
+                  fontSize: 12.5,
+                }}
+              >
+                <b style={{ color: "var(--warning)" }}>
+                  {diagnostics.blocked_entries} entr{diagnostics.blocked_entries === 1 ? "y" : "ies"}{" "}
+                  blocked
+                </b>{" "}
+                — planned buys were skipped because available capital was below the minimum required.
+                {diagnostics.blocked_symbols.length > 0 && (
+                  <div style={{ marginTop: 2 }}>
+                    Affected symbols: {diagnostics.blocked_symbols.join(", ")}
+                  </div>
+                )}
+                {diagnostics.min_required_capital !== null && (
+                  <div style={{ marginTop: 2 }}>
+                    Minimum capital needed per entry: {fmtCurrency(diagnostics.min_required_capital)}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Chart Sub-nav & Display Toggles */}
             <div
               className="no-print"
@@ -300,18 +340,32 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
             </div>
 
             {subTab === "equity" && (
-              <EquityDrawdownChart
-                dates={runResult.dates}
-                strategies={runResult.strategies}
-                benchmarks={runResult.benchmarks}
-                theme={theme}
-                inflationAdjusted={inflationAdjusted}
-                logScale={logScale}
-                onHoverDate={setHoveredDate}
-                crises={primary.crisis_breakdown}
-                focusRange={focusRange}
-                onFocusRange={setFocusRange}
-              />
+              <>
+                <EquityDrawdownChart
+                  dates={runResult.dates}
+                  strategies={runResult.strategies}
+                  benchmarks={runResult.benchmarks}
+                  theme={theme}
+                  inflationAdjusted={inflationAdjusted}
+                  logScale={logScale}
+                  onHoverDate={setHoveredDate}
+                  crises={primary.crisis_breakdown}
+                  focusRange={focusRange}
+                  onFocusRange={setFocusRange}
+                />
+                {hasHeatmapData && (
+                  <div style={{ padding: "0 14px 14px" }}>
+                    <div className="hairline-panel" style={{ padding: 12 }}>
+                      <MonthlyReturnHeatmap
+                        monthlyReturns={primary.simulation.monthly_returns}
+                        dates={runResult.dates}
+                        nav={primary.simulation.nav_nominal}
+                        title="Monthly Returns Heatmap"
+                      />
+                    </div>
+                  </div>
+                )}
+              </>
             )}
 
             {subTab === "allocation" && (

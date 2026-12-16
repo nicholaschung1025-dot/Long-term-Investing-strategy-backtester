@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as echarts from "echarts";
 import type { ThemeMode } from "../../api/types";
 
@@ -15,15 +15,67 @@ function ensureEchartsGL(): Promise<unknown> {
   return glLoadPromise;
 }
 
+export interface EChartTableData {
+  caption?: string;
+  columns: string[];
+  rows: Array<Array<string | number>>;
+}
+
 interface EChartBoxProps {
   option: echarts.EChartsCoreOption;
   theme: ThemeMode;
   height?: number | string;
   needsGL?: boolean;
+  tableData?: EChartTableData;
   onAxisDateHover?: (date: string | null) => void;
   onBrushRange?: (startIdx: number, endIdx: number) => void;
   onInit?: (instance: echarts.ECharts) => void;
   enableLineXBrush?: boolean;
+}
+
+// Extract a readable fallback table from a cartesian option (xAxis data + line/bar
+// series), downsampled to at most 60 evenly spaced rows.
+function extractTable(option: echarts.EChartsCoreOption): EChartTableData | null {
+  const opt = option as {
+    xAxis?: { data?: unknown } | Array<{ data?: unknown }>;
+    series?:
+      | { type?: string; name?: string; data?: unknown }
+      | Array<{ type?: string; name?: string; data?: unknown }>;
+  };
+  const xDefs = Array.isArray(opt.xAxis) ? opt.xAxis : opt.xAxis ? [opt.xAxis] : [];
+  const xData = xDefs[0]?.data;
+  if (!Array.isArray(xData) || xData.length === 0) return null;
+
+  const seriesDefs = Array.isArray(opt.series) ? opt.series : opt.series ? [opt.series] : [];
+  const keep = seriesDefs.filter(
+    (s) => s && (s.type === undefined || s.type === "line" || s.type === "bar"),
+  );
+  if (keep.length === 0) return null;
+
+  const n = xData.length;
+  const total = Math.min(n, 60);
+  const rows: Array<Array<string | number>> = [];
+  for (let i = 0; i < total; i++) {
+    const srcIdx = total === 1 ? 0 : Math.round((i * (n - 1)) / (total - 1));
+    const row: Array<string | number> = [
+      typeof xData[srcIdx] === "object" ? String(xData[srcIdx]) : (xData[srcIdx] as string | number),
+    ];
+    for (let s = 0; s < keep.length; s++) {
+      const data = keep[s].data;
+      const raw = Array.isArray(data) ? data[srcIdx] : undefined;
+      let cell: string | number;
+      if (raw === null || raw === undefined) cell = "";
+      else if (typeof raw === "object") {
+        const value = (raw as { value?: unknown }).value;
+        cell = value === null || value === undefined ? "" : (value as string | number);
+      } else cell = raw as string | number;
+      row.push(cell);
+    }
+    rows.push(row);
+  }
+
+  const columns = ["Date", ...keep.map((s, i) => s.name ?? `Series ${i + 1}`)];
+  return { caption: "Chart data", columns, rows };
 }
 
 export const EChartBox: React.FC<EChartBoxProps> = ({
@@ -31,6 +83,7 @@ export const EChartBox: React.FC<EChartBoxProps> = ({
   theme,
   height = 420,
   needsGL = false,
+  tableData,
   onAxisDateHover,
   onBrushRange,
   onInit,
@@ -39,6 +92,7 @@ export const EChartBox: React.FC<EChartBoxProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
   const [glReady, setGlReady] = useState<boolean>(() => glLoaded);
+  const [showTable, setShowTable] = useState(false);
 
   const hoverCbRef = useRef(onAxisDateHover);
   const brushCbRef = useRef(onBrushRange);
@@ -127,26 +181,117 @@ export const EChartBox: React.FC<EChartBoxProps> = ({
     }
   }, [option, theme, enableLineXBrush, needsGL, glReady]);
 
+  const table = useMemo<EChartTableData | null>(
+    () => tableData ?? (needsGL ? null : extractTable(option)),
+    [option, tableData, needsGL],
+  );
+
   return (
-    <div style={{ position: "relative", width: "100%", height }}>
-      <div ref={containerRef} style={{ width: "100%", height: "100%" }} />
-      {needsGL && !glReady && (
-        <div
-          className="mono-num"
-          style={{
-            position: "absolute",
-            inset: 0,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            color: "var(--text-muted)",
-            fontSize: 12.5,
-            background: "var(--bg-surface-elevated)",
-          }}
-        >
-          Loading 3D renderer...
-        </div>
+    <>
+      <div style={{ position: "relative", width: "100%", height }}>
+        <div ref={containerRef} style={{ width: "100%", height: "100%" }} />
+        {needsGL && !glReady && (
+          <div
+            className="mono-num"
+            style={{
+              position: "absolute",
+              inset: 0,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              color: "var(--text-muted)",
+              fontSize: 12.5,
+              background: "var(--bg-surface-elevated)",
+            }}
+          >
+            Loading 3D renderer...
+          </div>
+        )}
+      </div>
+      {table && table.rows.length > 0 && (
+        <>
+          <div style={{ display: "flex", justifyContent: "flex-end", padding: "4px 2px" }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              aria-expanded={showTable}
+              onClick={() => setShowTable((s) => !s)}
+            >
+              Data Table
+            </button>
+          </div>
+          {showTable && (
+            <div
+              style={{
+                maxHeight: 260,
+                overflowY: "auto",
+                border: "1px solid var(--hairline)",
+                borderRadius: 8,
+                background: "var(--bg-surface)",
+                marginBottom: 8,
+              }}
+            >
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11.5 }}>
+                <caption
+                  style={{
+                    captionSide: "top",
+                    textAlign: "left",
+                    padding: "8px 10px 4px",
+                    fontSize: 11,
+                    fontWeight: 600,
+                    textTransform: "uppercase",
+                    letterSpacing: 0.4,
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  {table.caption ?? "Data Table"}
+                </caption>
+                <thead>
+                  <tr style={{ borderBottom: "1px solid var(--hairline)" }}>
+                    {table.columns.map((col, i) => (
+                      <th
+                        key={i}
+                        scope="col"
+                        style={{
+                          position: "sticky",
+                          top: 0,
+                          padding: "5px 8px",
+                          textAlign: i === 0 ? "left" : "right",
+                          fontWeight: 500,
+                          background: "var(--bg-surface-elevated)",
+                          color: "var(--text-muted)",
+                        }}
+                      >
+                        {col}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {table.rows.map((row, r) => (
+                    <tr key={r} style={{ borderBottom: "1px solid var(--hairline)" }}>
+                      {row.map((cell, c) => (
+                        <td
+                          key={c}
+                          className="mono-num"
+                          style={{
+                            padding: "4px 8px",
+                            textAlign: c === 0 ? "left" : "right",
+                            color: "var(--text-primary)",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {cell}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
       )}
-    </div>
+    </>
   );
 };
