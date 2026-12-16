@@ -1,9 +1,34 @@
 import React, { useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import { Database, Download, Loader2, RefreshCw, Trash2, Upload } from "lucide-react";
 import { api } from "../api/client";
 import type { CacheMeta, RunSummaryRecord, StrategyPreset, StrategyRecord } from "../api/types";
 import { fmtPct } from "../utils/format";
 import { formatRunStrategies, formatRunWindow } from "../utils/runs";
+
+// Aceternity-style gliding hover highlight shared across a card grid.
+const CardHoverBackdrop: React.FC<{ active: boolean; layoutId: string }> = ({ active, layoutId }) => (
+  <AnimatePresence>
+    {active && (
+      <motion.span
+        layoutId={layoutId}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ type: "spring", stiffness: 460, damping: 36 }}
+        style={{
+          position: "absolute",
+          inset: 0,
+          borderRadius: "var(--radius-md)",
+          background: "var(--accent-tint)",
+          border: "1px solid color-mix(in srgb, var(--accent) 28%, transparent)",
+          pointerEvents: "none",
+          zIndex: 0,
+        }}
+      />
+    )}
+  </AnimatePresence>
+);
 
 interface LibraryDataPageProps {
   tickers: CacheMeta[];
@@ -30,6 +55,9 @@ export const LibraryDataPage: React.FC<LibraryDataPageProps> = ({
   const [csvFile, setCsvFile] = useState<File | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Aceternity-style shared hover highlights (one per card grid).
+  const [hoveredPresetId, setHoveredPresetId] = useState<string | null>(null);
+  const [hoveredSavedId, setHoveredSavedId] = useState<string | null>(null);
 
   const handleRefresh = async () => {
     const syms = refreshSymbols
@@ -213,23 +241,25 @@ export const LibraryDataPage: React.FC<LibraryDataPageProps> = ({
             {presets.map((p) => (
               <div
                 key={p.id}
+                onMouseEnter={() => setHoveredPresetId(p.id)}
+                onMouseLeave={() => setHoveredPresetId(null)}
                 style={{
+                  position: "relative",
                   padding: 10,
                   border: "1px solid var(--hairline)",
                   borderRadius: "var(--radius-sm)",
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  gap: 10,
                 }}
               >
-                <div>
-                  <div style={{ fontWeight: 600 }}>{p.name}</div>
-                  <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{p.description}</div>
+                <CardHoverBackdrop active={hoveredPresetId === p.id} layoutId="library-preset-hover" />
+                <div style={{ position: "relative", zIndex: 1, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                  <div>
+                    <div style={{ fontWeight: 600 }}>{p.name}</div>
+                    <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{p.description}</div>
+                  </div>
+                  <button type="button" className="btn btn-sm" onClick={() => onLoadStrategy(p.name, p)}>
+                    Load
+                  </button>
                 </div>
-                <button type="button" className="btn btn-sm" onClick={() => onLoadStrategy(p.name, p)}>
-                  Load
-                </button>
               </div>
             ))}
           </div>
@@ -244,42 +274,47 @@ export const LibraryDataPage: React.FC<LibraryDataPageProps> = ({
               Click <b>Save</b> in the Workbench to store custom strategies in SQLite.
             </div>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {savedStrategies.map((s) => (
-                <div
+            <div className="animated-list-scroll" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {savedStrategies.map((s, idx) => (
+                <motion.div
                   key={s.id}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.16, delay: Math.min(idx * 0.025, 0.2) }}
+                  onMouseEnter={() => setHoveredSavedId(s.id)}
+                  onMouseLeave={() => setHoveredSavedId(null)}
                   style={{
+                    position: "relative",
                     padding: 10,
                     border: "1px solid var(--hairline)",
                     borderRadius: "var(--radius-sm)",
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    gap: 10,
                   }}
                 >
-                  <div>
-                    <div style={{ fontWeight: 600 }}>{s.name}</div>
-                    <div className="mono-num" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                      Updated {s.updated_at.slice(0, 10)}
+                  <CardHoverBackdrop active={hoveredSavedId === s.id} layoutId="library-saved-hover" />
+                  <div style={{ position: "relative", zIndex: 1, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                    <div>
+                      <div style={{ fontWeight: 600 }}>{s.name}</div>
+                      <div className="mono-num" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                        Updated {s.updated_at.slice(0, 10)}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button type="button" className="btn btn-sm" onClick={() => onLoadStrategy(s.name, s)}>
+                        Load
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={async () => {
+                          await api.deleteStrategy(s.id);
+                          await onRefreshAll();
+                        }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
                     </div>
                   </div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <button type="button" className="btn btn-sm" onClick={() => onLoadStrategy(s.name, s)}>
-                      Load
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={async () => {
-                        await api.deleteStrategy(s.id);
-                        await onRefreshAll();
-                      }}
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                </div>
+                </motion.div>
               ))}
             </div>
           )}
@@ -294,63 +329,71 @@ export const LibraryDataPage: React.FC<LibraryDataPageProps> = ({
         {runs.length === 0 ? (
           <div style={{ color: "var(--text-muted)", fontSize: 12.5 }}>No saved runs yet.</div>
         ) : (
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
-            <thead>
-              <tr style={{ borderBottom: "1px solid var(--hairline)", color: "var(--text-muted)", textAlign: "left" }}>
-                <th style={{ padding: "6px 8px" }}>Title</th>
-                <th style={{ padding: "6px 8px" }}>Window</th>
-                <th style={{ padding: "6px 8px" }}>Strategies</th>
-                <th style={{ padding: "6px 8px", textAlign: "right" }}>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {runs.map((r) => {
-                const cagr = r.summary?.primary_metrics?.twr_cagr_nominal;
-                return (
-                  <tr key={r.id} style={{ borderBottom: "1px solid var(--hairline)" }}>
-                    <td style={{ padding: "6px 8px", fontWeight: 600 }}>
-                      <span>{r.title}</span>
-                      {typeof cagr === "number" && Number.isFinite(cagr) && (
-                        <span
-                          className="tag-pill mono-num"
-                          style={{
-                            marginLeft: 8,
-                            color: cagr >= 0 ? "var(--positive)" : "var(--negative)",
+          <div className="animated-list-scroll" style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+              <thead>
+                <tr style={{ borderBottom: "1px solid var(--hairline)", color: "var(--text-muted)", textAlign: "left" }}>
+                  <th style={{ padding: "6px 8px" }}>Title</th>
+                  <th style={{ padding: "6px 8px" }}>Window</th>
+                  <th style={{ padding: "6px 8px" }}>Strategies</th>
+                  <th style={{ padding: "6px 8px", textAlign: "right" }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {runs.map((r, idx) => {
+                  const cagr = r.summary?.primary_metrics?.twr_cagr_nominal;
+                  return (
+                    <motion.tr
+                      key={r.id}
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.16, delay: Math.min(idx * 0.025, 0.2) }}
+                      style={{ borderBottom: "1px solid var(--hairline)" }}
+                    >
+                      <td style={{ padding: "6px 8px", fontWeight: 600 }}>
+                        <span>{r.title}</span>
+                        {typeof cagr === "number" && Number.isFinite(cagr) && (
+                          <span
+                            className="tag-pill mono-num"
+                            style={{
+                              marginLeft: 8,
+                              color: cagr >= 0 ? "var(--positive)" : "var(--negative)",
+                            }}
+                          >
+                            {fmtPct(cagr, 1, true)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="mono-num" style={{ padding: "6px 8px" }}>
+                        {formatRunWindow(r)}
+                      </td>
+                      <td style={{ padding: "6px 8px", color: "var(--text-muted)" }}>
+                        {formatRunStrategies(r)}
+                      </td>
+                      <td style={{ padding: "6px 8px", textAlign: "right", display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                        <button type="button" className="btn btn-sm" onClick={() => onLoadRun(r.id)}>
+                          Inspect
+                        </button>
+                        <a className="btn btn-sm" href={api.exportRunUrl(r.id, "csv")} style={{ textDecoration: "none" }}>
+                          <Download size={11} /> CSV
+                        </a>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={async () => {
+                            await api.deleteRun(r.id);
+                            await onRefreshAll();
                           }}
                         >
-                          {fmtPct(cagr, 1, true)}
-                        </span>
-                      )}
-                    </td>
-                    <td className="mono-num" style={{ padding: "6px 8px" }}>
-                      {formatRunWindow(r)}
-                    </td>
-                    <td style={{ padding: "6px 8px", color: "var(--text-muted)" }}>
-                      {formatRunStrategies(r)}
-                    </td>
-                    <td style={{ padding: "6px 8px", textAlign: "right", display: "flex", justifyContent: "flex-end", gap: 6 }}>
-                      <button type="button" className="btn btn-sm" onClick={() => onLoadRun(r.id)}>
-                        Inspect
-                      </button>
-                      <a className="btn btn-sm" href={api.exportRunUrl(r.id, "csv")} style={{ textDecoration: "none" }}>
-                        <Download size={11} /> CSV
-                      </a>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={async () => {
-                          await api.deleteRun(r.id);
-                          await onRefreshAll();
-                        }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                          <Trash2 size={12} />
+                        </button>
+                      </td>
+                    </motion.tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </div>
