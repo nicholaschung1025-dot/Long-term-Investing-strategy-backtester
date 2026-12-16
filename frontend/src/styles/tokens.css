@@ -401,3 +401,198 @@ textarea {
     min-height: auto !important;
   }
 }
+
+/* ── Ambient backdrop (Slice M1) ── */
+.ambient-backdrop {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+.ambient-grid {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(var(--hairline-strong) 1px, transparent 1px);
+  background-size: 24px 24px;
+  opacity: 0.28;
+  -webkit-mask-image: radial-gradient(ellipse 85% 75% at 50% 25%, black 35%, transparent 100%);
+  mask-image: radial-gradient(ellipse 85% 75% at 50% 25%, black 35%, transparent 100%);
+}
+
+.ambient-orb-a,
+.ambient-orb-b {
+  position: absolute;
+  width: 46vmax;
+  height: 46vmax;
+  border-radius: 50%;
+  filter: blur(72px);
+  will-change: transform;
+}
+
+.ambient-orb-a {
+  top: -18vmax;
+  left: -14vmax;
+  background: radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%);
+  opacity: 0.55;
+  animation: ambientDriftA 26s ease-in-out infinite alternate;
+}
+
+.ambient-orb-b {
+  bottom: -20vmax;
+  right: -16vmax;
+  background: radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--series-primary) 12%, transparent), transparent 70%);
+  opacity: 0.45;
+  animation: ambientDriftB 34s ease-in-out infinite alternate;
+}
+
+/* GPU-composited drift: transform only */
+@keyframes ambientDriftA {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(6vw, 4vh, 0) scale(1.12);
+  }
+  100% {
+    transform: translate3d(-4vw, 6vh, 0) scale(0.94);
+  }
+}
+
+@keyframes ambientDriftB {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-7vw, -5vh, 0) scale(1.08);
+  }
+  100% {
+    transform: translate3d(5vw, -4vh, 0) scale(0.96);
+  }
+}
+
+/* ── Run progress hairline ── */
+.run-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  overflow: hidden;
+}
+
+.run-progress-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 34%;
+  background: linear-gradient(90deg, transparent, var(--accent) 45%, var(--accent) 55%, transparent);
+  animation: runProgressSlide 1.15s ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes runProgressSlide {
+  0% {
+    transform: translate3d(-110%, 0, 0);
+  }
+  100% {
+    transform: translate3d(310%, 0, 0);
+  }
+}
+
+/* ── KPI refresh flash: single-iteration accent hairline, no layout shift ── */
+.kpi-refresh-flash {
+  animation: kpiRefreshPulse 280ms ease-out 1;
+}
+
+@keyframes kpiRefreshPulse {
+  0% {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent-glow), 0 0 12px var(--accent-glow);
+  }
+  100% {
+    border-color: var(--hairline);
+    box-shadow: none;
+  }
+}
+
+/* ── Heatmap crosshair ── */
+.heatmap-cell {
+  transition: background-color 120ms ease-out, box-shadow 120ms ease-out, outline-color 120ms ease-out;
+}
+
+.heatmap-axis-active {
+  color: var(--accent);
+  transition: color 120ms ease-out;
+}
+
+.heatmap-cross-tint {
+  box-shadow: inset 0 0 0 9999px color-mix(in srgb, var(--accent) 9%, transparent);
+  transition: box-shadow 120ms ease-out;
+}
+
+.heatmap-cell-active {
+  outline: 1px solid var(--accent);
+  outline-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-glow);
+  transition: box-shadow 120ms ease-out, outline-color 120ms ease-out;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+/* Ambient motion off when reduced motion is requested */
+@media (prefers-reduced-motion: reduce) {
+  .ambient-orb-a,
+  .ambient-orb-b,
+  .run-progress-bar,
+  .kpi-refresh-flash,
+  .spin {
+    animation: none !important;
+  }
+}
+
+/* ── Slice U1: periodic metallic sheen text ── */
+.shiny-text {
+  background-image: linear-gradient(110deg, var(--text-primary) 35%, var(--accent) 50%, var(--text-primary) 65%);
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shinyTextSweep 7s ease-in-out infinite alternate;
+}
+
+@keyframes shinyTextSweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+
+/* ── Slice U1: soft-edge scrolling list ── */
+.animated-list-scroll {
+  max-height: 420px;
+  overflow-y: auto;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 14px, black calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, black 14px, black calc(100% - 14px), transparent 100%);
+}
+
+/* Reduced motion: shiny-text falls back to solid color */
+@media (prefers-reduced-motion: reduce) {
+  .shiny-text {
+    animation: none;
+    background-image: none;
+    color: var(--text-primary);
+  }
+}

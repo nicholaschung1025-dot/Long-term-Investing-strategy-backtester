@@ -28,6 +28,7 @@ import type {
   MacroSeriesId,
   Operand,
   StrategyNode,
+  Timeframe,
   ValidateStrategyResponse,
   WeightNode,
 } from "../api/types";
@@ -151,14 +152,35 @@ function makeNodeByKind(kind: StrategyNode["type"]): StrategyNode {
   return defaultFilterRank();
 }
 
-const INDICATOR_OPTIONS: { value: IndicatorKind; label: string; needsWindow: boolean }[] = [
-  { value: "price", label: "Price", needsWindow: false },
-  { value: "sma", label: "SMA", needsWindow: true },
-  { value: "ema", label: "EMA", needsWindow: true },
-  { value: "cum_return", label: "Cum Return", needsWindow: true },
-  { value: "rsi", label: "RSI", needsWindow: true },
-  { value: "drawdown", label: "Drawdown", needsWindow: true },
-  { value: "volatility", label: "Volatility", needsWindow: true },
+const INDICATOR_OPTIONS: {
+  value: IndicatorKind;
+  label: string;
+  needsWindow: boolean;
+  defaultWindow: number | null;
+}[] = [
+  { value: "price", label: "Price", needsWindow: false, defaultWindow: null },
+  { value: "sma", label: "SMA", needsWindow: true, defaultWindow: 200 },
+  { value: "ema", label: "EMA", needsWindow: true, defaultWindow: 200 },
+  { value: "cum_return", label: "Cum Return", needsWindow: true, defaultWindow: 200 },
+  { value: "rsi", label: "RSI", needsWindow: true, defaultWindow: 14 },
+  { value: "drawdown", label: "Drawdown", needsWindow: true, defaultWindow: 200 },
+  { value: "volatility", label: "Volatility", needsWindow: true, defaultWindow: 200 },
+  { value: "bb_upper", label: "BB Upper", needsWindow: true, defaultWindow: 20 },
+  { value: "bb_mid", label: "BB Mid", needsWindow: true, defaultWindow: 20 },
+  { value: "bb_lower", label: "BB Lower", needsWindow: true, defaultWindow: 20 },
+  { value: "atr", label: "ATR", needsWindow: true, defaultWindow: 14 },
+  { value: "adx", label: "ADX", needsWindow: true, defaultWindow: 14 },
+  { value: "plus_di", label: "+DI", needsWindow: true, defaultWindow: 14 },
+  { value: "minus_di", label: "-DI", needsWindow: true, defaultWindow: 14 },
+  { value: "stoch_k", label: "Stoch %K", needsWindow: true, defaultWindow: 14 },
+  { value: "stoch_d", label: "Stoch %D", needsWindow: true, defaultWindow: 14 },
+  { value: "willr", label: "Williams %R", needsWindow: true, defaultWindow: 14 },
+  { value: "cci", label: "CCI", needsWindow: true, defaultWindow: 20 },
+  { value: "vwap", label: "VWAP", needsWindow: false, defaultWindow: null },
+  { value: "obv", label: "OBV", needsWindow: false, defaultWindow: null },
+  { value: "macd", label: "MACD", needsWindow: false, defaultWindow: null },
+  { value: "macd_signal", label: "MACD Signal", needsWindow: false, defaultWindow: null },
+  { value: "macd_hist", label: "MACD Hist", needsWindow: false, defaultWindow: null },
 ];
 
 const MACRO_OPTIONS: { value: MacroSeriesId; label: string }[] = [
@@ -369,7 +391,7 @@ const OperandEditor: React.FC<{
               onChange({
                 ...operand,
                 indicator: ind,
-                window: meta?.needsWindow ? operand.window || 200 : null,
+                window: meta?.needsWindow ? meta.defaultWindow : null,
               });
             }}
           >
@@ -392,6 +414,17 @@ const OperandEditor: React.FC<{
               title="Lookback days"
             />
           )}
+          <select
+            aria-label="Indicator Timeframe"
+            className="select"
+            style={{ height: 26, fontSize: 11.5 }}
+            value={operand.timeframe ?? "daily"}
+            onChange={(e) => onChange({ ...operand, timeframe: e.target.value as Timeframe })}
+            title="Signal evaluation timeframe"
+          >
+            <option value="daily">Daily</option>
+            <option value="weekly">Weekly</option>
+          </select>
         </>
       )}
     </div>

@@ -63,7 +63,13 @@ def _operand_value(
             operand.window,
             idx,
         )
-    return indicator_cache.get_value(operand.symbol, operand.indicator, operand.window, idx)
+    return indicator_cache.get_value(
+        operand.symbol,
+        operand.indicator,
+        operand.window,
+        idx,
+        operand.timeframe,
+    )
 
 
 def _condition_holds(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -10,7 +11,9 @@ from pydantic import BaseModel
 from scipy.optimize import brentq
 
 from .indicators import TRADING_DAYS
-from .simulator import MarketFrame, SimulationResult
+
+if TYPE_CHECKING:
+    from .simulator import MarketFrame, SimulationResult
 
 
 class MetricsSummary(BaseModel):
@@ -50,6 +53,59 @@ class MetricsSummary(BaseModel):
     return_skewness: float | None = None
     active_until: str | None
     depleted_date: str | None
+
+
+class MonthlyReturnEntry(BaseModel):
+    year: int
+    month: int
+    return_pct: float
+
+
+def compute_monthly_returns(
+    dates: pd.DatetimeIndex, nav_series: pd.Series
+) -> list[MonthlyReturnEntry]:
+    """Calendar-month returns from month-start base to month-end NAV, in percent."""
+    date_idx = pd.DatetimeIndex(dates)
+    if len(date_idx) == 0 or nav_series is None or len(nav_series) == 0:
+        return []
+    nav = pd.to_numeric(pd.Series(nav_series), errors="coerce").astype(float)
+    if len(nav) == len(date_idx):
+        nav.index = date_idx
+    else:
+        nav = nav.reindex(date_idx)
+    frame = pd.DataFrame(
+        {
+            "nav": nav.to_numpy(dtype=float),
+            "year": date_idx.year,
+            "month": date_idx.month,
+        },
+        index=date_idx,
+    ).sort_index()
+
+    entries: list[MonthlyReturnEntry] = []
+    previous_month_end: float | None = None
+    for (year, month), group in frame.groupby(["year", "month"], sort=True):
+        values = group["nav"]
+        month_end = float(values.iloc[-1])
+        if previous_month_end is None:
+            base = float(values.iloc[0])
+        else:
+            base = previous_month_end
+        previous_month_end = month_end
+
+        if not math.isfinite(base) or base <= 0.0 or not math.isfinite(month_end):
+            continue
+        return_pct = (month_end / base - 1.0) * 100.0
+        if not math.isfinite(return_pct):
+            continue
+        entries.append(
+            MonthlyReturnEntry(
+                year=int(year),
+                month=int(month),
+                return_pct=float(return_pct),
+            )
+        )
+    return entries
 
 
 def compute_xirr(cashflows: list[tuple[pd.Timestamp, float]]) -> float | None:

@@ -10,7 +10,25 @@ export type IndicatorKind =
   | "cum_return"
   | "rsi"
   | "drawdown"
-  | "volatility";
+  | "volatility"
+  | "bb_upper"
+  | "bb_mid"
+  | "bb_lower"
+  | "atr"
+  | "adx"
+  | "plus_di"
+  | "minus_di"
+  | "stoch_k"
+  | "stoch_d"
+  | "willr"
+  | "cci"
+  | "vwap"
+  | "obv"
+  | "macd"
+  | "macd_signal"
+  | "macd_hist";
+
+export type Timeframe = "daily" | "weekly";
 
 export type MacroSeriesId =
   | "CPI_YOY"
@@ -33,6 +51,7 @@ export type Operand =
       symbol: string;
       indicator: IndicatorKind;
       window?: number | null;
+      timeframe?: Timeframe;
     }
   | {
       kind: "macro";
@@ -238,6 +257,8 @@ export interface AlignmentNotice {
   constraining_start_symbols: string[];
   constraining_end_symbols: string[];
   macro_fallback_used: boolean;
+  data_fingerprint?: string | null;
+  symbol_provenance?: Record<string, string>;
   message: string;
 }
 
@@ -267,6 +288,18 @@ export interface ChartEventMarker {
   label: string;
 }
 
+export interface ExecutionDiagnostics {
+  blocked_entries: number;
+  min_required_capital: number | null;
+  blocked_symbols: string[];
+}
+
+export interface MonthlyReturnEntry {
+  year: number;
+  month: number;
+  return_pct: number;
+}
+
 export interface SimulationResult {
   dates: string[];
   nav_nominal: number[];
@@ -288,6 +321,8 @@ export interface SimulationResult {
   depleted_date: string | null;
   shortfall_total: number;
   active_until: string | null;
+  diagnostics?: ExecutionDiagnostics;
+  monthly_returns?: MonthlyReturnEntry[];
 }
 
 export interface MetricsSummary {
@@ -380,6 +415,8 @@ export interface RunSummaryPayload {
   alignment_notice?: AlignmentNotice;
   primary_metrics?: Partial<MetricsSummary>;
   strategy_names?: string[];
+  data_fingerprint?: string | null;
+  symbol_provenance?: Record<string, string>;
   [key: string]: unknown;
 }
 
@@ -458,4 +495,41 @@ export interface SweepResult {
   effective_end_date: string;
   metrics: Record<string, (number | null)[][]>;
   best_point: SweepBestPoint | null;
+}
+
+export interface SweepApiRequest {
+  tree: StrategyNode;
+  config: BacktestConfig;
+  sweep: {
+    axes: SweepAxisPayload[];
+    metric: SweepMetric;
+  };
+  offline_only?: boolean;
+}
+
+export interface MonteCarloApiRequest {
+  tree: StrategyNode;
+  config: BacktestConfig;
+  monte_carlo?: MonteCarloConfigPayload;
+  offline_only?: boolean;
+}
+
+export interface SweepJobStatus {
+  job_id: string;
+  status: "running" | "done" | "error" | "cancelled";
+  completed: number;
+  total: number;
+  alignment_notice?: AlignmentNotice | null;
+  result?: SweepResult | null;
+  error?: string | null;
+}
+
+export interface MonteCarloJobStatus {
+  job_id: string;
+  status: "running" | "done" | "error" | "cancelled";
+  completed: number;
+  total: number;
+  alignment_notice?: AlignmentNotice | null;
+  result?: MonteCarloResult | null;
+  error?: string | null;
 }

@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react";
 import { RotateCcw, ScanLine } from "lucide-react";
 import type * as echarts from "echarts";
 import type { CrisisStats, SingleStrategyResult, ThemeMode } from "../../api/types";
-import { fmtCurrency, fmtPct, getChartTokens } from "../../utils/format";
+import { fmtCurrency, fmtNum, fmtPct, getChartTokens } from "../../utils/format";
 import { EChartBox } from "./EChartBox";
 
 interface EquityDrawdownChartProps {
@@ -16,6 +16,7 @@ interface EquityDrawdownChartProps {
   crises?: CrisisStats[];
   focusRange?: [string, string] | null;
   onFocusRange?: (range: [string, string] | null) => void;
+  valueFormat?: "currency" | "index";
 }
 
 function computeDrawdownPct(twrIndex: number[]): number[] {
@@ -38,6 +39,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
   crises = [],
   focusRange,
   onFocusRange,
+  valueFormat = "currency",
 }) => {
   const [brushMode, setBrushMode] = useState(false);
   const [scrubStats, setScrubStats] = useState<{
@@ -143,6 +145,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
         yAxisIndex: 0,
         showSymbol: false,
         smooth: false,
+        sampling: "lttb",
         lineStyle: { width: idx === 0 ? 2.2 : 1.7, color },
         itemStyle: { color },
         areaStyle:
@@ -172,6 +175,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
         xAxisIndex: 1,
         yAxisIndex: 1,
         showSymbol: false,
+        sampling: "lttb",
         lineStyle: { width: idx === 0 ? 1.5 : 1.2, color: idx === 0 ? tokens.seriesDrawdown : color },
         itemStyle: { color: idx === 0 ? tokens.seriesDrawdown : color },
         areaStyle: idx === 0 ? { color: tokens.seriesDrawdownFill } : undefined,
@@ -187,6 +191,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
         xAxisIndex: 0,
         yAxisIndex: 0,
         showSymbol: false,
+        sampling: "lttb",
         lineStyle: { width: 1.3, type: "dotted", color: tokens.seriesReal },
         itemStyle: { color: tokens.seriesReal },
         data: strategies[0].simulation.nav_real,
@@ -202,6 +207,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
         xAxisIndex: 0,
         yAxisIndex: 0,
         showSymbol: false,
+        sampling: "lttb",
         lineStyle: { width: 1.4, type: "dashed", color: bmColor },
         itemStyle: { color: bmColor },
         data: values,
@@ -211,8 +217,12 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
     const startValue = focusRange?.[0] ?? dates[0];
     const endValue = focusRange?.[1] ?? dates[dates.length - 1];
 
+    const formatEquityValue = (v: number) =>
+      valueFormat === "index" ? fmtNum(v, 1) : fmtCurrency(v);
+
     return {
       animationDuration: 350,
+      animationDurationUpdate: 0,
       backgroundColor: "transparent",
       tooltip: {
         trigger: "axis",
@@ -232,7 +242,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
           const lines = [`<div style="font-weight:600;margin-bottom:4px">${dateLabel}</div>`];
           for (const item of items) {
             const isDd = String(item.seriesName).endsWith(" DD");
-            const formatted = isDd ? `${Number(item.value).toFixed(2)}%` : fmtCurrency(Number(item.value));
+            const formatted = isDd ? `${Number(item.value).toFixed(2)}%` : formatEquityValue(Number(item.value));
             lines.push(
               `<div style="display:flex;justify-content:space-between;gap:14px"><span>${item.marker}${item.seriesName}</span><span style="font-weight:600">${formatted}</span></div>`,
             );
@@ -290,7 +300,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
             color: tokens.textMuted,
             fontFamily: tokens.fontMono,
             fontSize: 10.5,
-            formatter: (v: number) => fmtCurrency(v, true),
+            formatter: (v: number) => (valueFormat === "index" ? fmtNum(v, 1) : fmtCurrency(v, true)),
           },
         },
         {
@@ -311,12 +321,14 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
         {
           type: "inside",
           xAxisIndex: [0, 1],
+          throttle: 0,
           startValue,
           endValue,
         },
         {
           type: "slider",
           xAxisIndex: [0, 1],
+          throttle: 0,
           height: 18,
           bottom: 4,
           borderColor: tokens.hairline,
@@ -329,7 +341,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
       ],
       series: allSeries,
     };
-  }, [dates, strategies, benchmarks, theme, inflationAdjusted, logScale, crises, focusRange, brushMode]);
+  }, [dates, strategies, benchmarks, theme, inflationAdjusted, logScale, crises, focusRange, brushMode, valueFormat]);
 
   return (
     <div style={{ position: "relative" }}>

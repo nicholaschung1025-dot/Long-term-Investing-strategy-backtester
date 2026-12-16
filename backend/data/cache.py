@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -12,7 +14,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from backend.engine.indicators import CASH_SYMBOL
+from backend.engine.indicators import CASH_SYMBOL, compute_adjusted_ohlc
 from backend.engine.simulator import MarketFrame, SymbolFrame
 
 from .provider import (
@@ -44,6 +46,75 @@ class AlignmentNotice(BaseModel):
     constraining_end_symbols: list[str] = Field(default_factory=list)
     macro_fallback_used: bool = False
     message: str = ""
+    data_fingerprint: str | None = None
+    symbol_provenance: dict[str, str] = Field(default_factory=dict)
+
+
+def _format_fingerprint_value(value: object) -> str:
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return "nan"
+    return f"{numeric:.6f}" if math.isfinite(numeric) else "nan"
+
+
+def _update_series_hash(
+    hasher: "hashlib._Hash", label: str, series: pd.Series, dates: pd.DatetimeIndex
+) -> None:
+    hasher.update(label.encode("utf-8"))
+    hasher.update(b"\n")
+    aligned = series.reindex(dates)
+    for value in aligned.to_numpy():
+        hasher.update(_format_fingerprint_value(value).encode("ascii"))
+        hasher.update(b"\n")
+
+
+def compute_market_provenance(market: MarketFrame) -> tuple[str, dict[str, str]]:
+    """Build a deterministic data fingerprint and per-symbol provenance summaries."""
+    dates = pd.DatetimeIndex(market.dates)
+    date_strs = [ts.strftime("%Y-%m-%d") for ts in dates]
+    overall = hashlib.sha256()
+    for date_str in date_strs:
+        overall.update(f"date:{date_str}\n".encode("ascii"))
+
+    symbol_provenance: dict[str, str] = {}
+    for sym in sorted(market.symbols):
+        if sym == CASH_SYMBOL:
+            continue
+        frame = market.symbols[sym]
+        sym_hasher = hashlib.sha256()
+        sym_hasher.update(f"symbol:{sym}\n".encode("utf-8"))
+        for date_str in date_strs:
+            sym_hasher.update(f"date:{date_str}\n".encode("ascii"))
+        for label, series in (
+            ("adj_close", frame.adj_close),
+            ("close", frame.close),
+            ("open", frame.open),
+            ("dividend", frame.dividend),
+        ):
+            _update_series_hash(sym_hasher, label, series, dates)
+
+        sym_digest = sym_hasher.hexdigest()
+        overall.update(b"symbol:")
+        overall.update(sym.encode("utf-8"))
+        overall.update(b"\n")
+        overall.update(sym_digest.encode("ascii"))
+        overall.update(b"\n")
+
+        if not date_strs:
+            symbol_provenance[sym] = ""
+        else:
+            symbol_provenance[sym] = (
+                f"{date_strs[0]}..{date_strs[-1]} "
+                f"({len(date_strs)}d) #{sym_digest[:8]}"
+            )
+
+    _update_series_hash(overall, "cpi_index", market.cpi_index, dates)
+    _update_series_hash(overall, "tbill_rate", market.tbill_rate, dates)
+    for name in sorted(market.macro_series):
+        _update_series_hash(overall, f"macro:{name}", market.macro_series[name], dates)
+
+    return overall.hexdigest()[:16], symbol_provenance
 
 
 class CacheMeta(BaseModel):
@@ -341,6 +412,7 @@ def align_market_frame(
                 constraining_end.append(sym)
 
     symbol_frames: dict[str, SymbolFrame] = {}
+    ohlcv_frames: dict[str, pd.DataFrame] = {}
     for sym, df in frames.items():
         sub = df.reindex(aligned_dates)
         symbol_frames[sym] = SymbolFrame(
@@ -349,6 +421,22 @@ def align_market_frame(
             adj_close=sub["Adj Close"],
             dividend=sub["Dividends"],
         )
+        adjusted = compute_adjusted_ohlc(df).reindex(aligned_dates)
+        ohlc = {}
+        for column in ("Open", "High", "Low", "Close"):
+            if column in adjusted.columns:
+                ohlc[column] = (
+                    pd.to_numeric(adjusted[column], errors="coerce")
+                    .astype(float)
+                    .ffill()
+                )
+        if "Volume" in adjusted.columns:
+            ohlc["Volume"] = (
+                pd.to_numeric(adjusted["Volume"], errors="coerce")
+                .astype(float)
+                .fillna(0.0)
+            )
+        ohlcv_frames[sym] = pd.DataFrame(ohlc, index=aligned_dates)
 
     macro_fallback = False
     # CPI index normalized to 1.0 at effective_start_idx
@@ -430,5 +518,13 @@ def align_market_frame(
         cpi_index=cpi_series,
         tbill_rate=tbill_aligned,
         macro_series=aligned_macro,
+        ohlcv_frames=ohlcv_frames,
+    )
+    data_fingerprint, symbol_provenance = compute_market_provenance(frame)
+    notice = notice.model_copy(
+        update={
+            "data_fingerprint": data_fingerprint,
+            "symbol_provenance": symbol_provenance,
+        }
     )
     return frame, notice

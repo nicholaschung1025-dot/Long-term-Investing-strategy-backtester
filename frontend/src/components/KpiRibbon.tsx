@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import type { MetricsSummary, SimulationResult } from "../api/types";
 import { downsampleIndices, fmtCurrency, fmtNum, fmtPct, fmtVarianceUsd } from "../utils/format";
 
@@ -70,6 +71,29 @@ const MicroSparkline: React.FC<SparklineProps> = ({ values, stroke, fill }) => {
   );
 };
 
+const KpiHoverGlow: React.FC<{ active: boolean }> = ({ active }) => (
+  <AnimatePresence>
+    {active && (
+      <motion.span
+        layoutId="kpi-card-hover"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ type: "spring", stiffness: 460, damping: 36 }}
+        style={{
+          position: "absolute",
+          inset: 0,
+          borderRadius: "var(--radius-md)",
+          background: "var(--accent-tint)",
+          border: "1px solid color-mix(in srgb, var(--accent) 28%, transparent)",
+          pointerEvents: "none",
+          zIndex: 0,
+        }}
+      />
+    )}
+  </AnimatePresence>
+);
+
 interface KpiRibbonProps {
   metrics: MetricsSummary;
   simulation?: SimulationResult;
@@ -94,6 +118,23 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
   const animMdd = useRollingNumber(metrics.max_drawdown);
   const animSharpe = useRollingNumber(metrics.sharpe_ratio);
   const animPnlVar = useRollingNumber(metrics.daily_pnl_variance ?? 0);
+
+  // Flash KPI cells when a new backtest result arrives (skip initial mount).
+  const [isFlashing, setIsFlashing] = useState(false);
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      return;
+    }
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    setIsFlashing(true);
+    const timer = window.setTimeout(() => setIsFlashing(false), 300);
+    return () => window.clearTimeout(timer);
+  }, [metrics]);
+
+  // Aceternity-style shared hover highlight across KPI cards.
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   const navSeries = simulation
     ? inflationAdjusted
@@ -125,13 +166,17 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
     >
       {/* 1. Ending Value */}
       <div
-        className="kpi-cell"
+        className={`kpi-cell${isFlashing ? " kpi-refresh-flash" : ""}`}
+        onMouseEnter={() => setHoveredIdx(0)}
+        onMouseLeave={() => setHoveredIdx(null)}
         style={{
+          position: "relative",
           padding: "12px 16px",
           borderRight: "1px solid var(--hairline)",
           borderBottom: "1px solid var(--hairline)",
         }}
       >
+        <div style={{ position: "relative", zIndex: 1 }}>
         <div className="section-kicker" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <span>Ending Value ({inflationAdjusted ? "Real" : "Nominal"})</span>
         </div>
@@ -146,17 +191,23 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
           </div>
           <MicroSparkline values={navSeries} stroke="var(--series-primary)" fill="var(--accent-tint)" />
         </div>
+        </div>
+        <KpiHoverGlow active={hoveredIdx === 0} />
       </div>
 
       {/* 2. TWR CAGR */}
       <div
-        className="kpi-cell"
+        className={`kpi-cell${isFlashing ? " kpi-refresh-flash" : ""}`}
+        onMouseEnter={() => setHoveredIdx(1)}
+        onMouseLeave={() => setHoveredIdx(null)}
         style={{
+          position: "relative",
           padding: "12px 16px",
           borderRight: "1px solid var(--hairline)",
           borderBottom: "1px solid var(--hairline)",
         }}
       >
+        <div style={{ position: "relative", zIndex: 1 }}>
         <div className="section-kicker">TWR CAGR ({inflationAdjusted ? "Real" : "Nominal"})</div>
         <div
           className="mono-num"
@@ -172,17 +223,23 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
         <div className="mono-num" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
           Total {fmtPct(totalTarget, 1, true)} · Vol {fmtPct(metrics.annualized_volatility, 2)}
         </div>
+        </div>
+        <KpiHoverGlow active={hoveredIdx === 1} />
       </div>
 
       {/* 3. XIRR */}
       <div
-        className="kpi-cell"
+        className={`kpi-cell${isFlashing ? " kpi-refresh-flash" : ""}`}
+        onMouseEnter={() => setHoveredIdx(2)}
+        onMouseLeave={() => setHoveredIdx(null)}
         style={{
+          position: "relative",
           padding: "12px 16px",
           borderRight: "1px solid var(--hairline)",
           borderBottom: "1px solid var(--hairline)",
         }}
       >
+        <div style={{ position: "relative", zIndex: 1 }}>
         <div className="section-kicker">Money-Weighted XIRR</div>
         <div className="mono-num" style={{ fontSize: 20, fontWeight: 600, marginTop: 4 }}>
           {fmtPct(animXirr, 2, true)}
@@ -190,17 +247,23 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
         <div className="mono-num" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
           Net Div {fmtCurrency(metrics.net_dividends, true)} · Tax {fmtCurrency(metrics.dividend_tax_paid, true)}
         </div>
+        </div>
+        <KpiHoverGlow active={hoveredIdx === 2} />
       </div>
 
       {/* 4. Max Drawdown */}
       <div
-        className="kpi-cell"
+        className={`kpi-cell${isFlashing ? " kpi-refresh-flash" : ""}`}
+        onMouseEnter={() => setHoveredIdx(3)}
+        onMouseLeave={() => setHoveredIdx(null)}
         style={{
+          position: "relative",
           padding: "12px 16px",
           borderRight: "1px solid var(--hairline)",
           borderBottom: "1px solid var(--hairline)",
         }}
       >
+        <div style={{ position: "relative", zIndex: 1 }}>
         <div className="section-kicker">Max Drawdown</div>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginTop: 4, gap: 8 }}>
           <div>
@@ -213,17 +276,23 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
           </div>
           <MicroSparkline values={ddSeries} stroke="var(--series-drawdown)" fill="var(--series-drawdown-fill)" />
         </div>
+        </div>
+        <KpiHoverGlow active={hoveredIdx === 3} />
       </div>
 
       {/* 5. Risk-Adjusted & Friction */}
       <div
-        className="kpi-cell"
+        className={`kpi-cell${isFlashing ? " kpi-refresh-flash" : ""}`}
+        onMouseEnter={() => setHoveredIdx(4)}
+        onMouseLeave={() => setHoveredIdx(null)}
         style={{
+          position: "relative",
           padding: "12px 16px",
           borderRight: "1px solid var(--hairline)",
           borderBottom: "1px solid var(--hairline)",
         }}
       >
+        <div style={{ position: "relative", zIndex: 1 }}>
         <div className="section-kicker">Sharpe · Sortino · Turnover</div>
         <div className="mono-num" style={{ fontSize: 20, fontWeight: 600, marginTop: 4 }}>
           {fmtNum(animSharpe)} <span style={{ fontSize: 13, color: "var(--text-muted)", fontWeight: 400 }}>/ {fmtNum(metrics.sortino_ratio)}</span>
@@ -231,18 +300,24 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
         <div className="mono-num" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
           Calmar {fmtNum(metrics.calmar_ratio)} · Turn {fmtPct(metrics.annualized_turnover, 1)} · Fees {fmtCurrency(metrics.total_fees_slippage, true)}
         </div>
+        </div>
+        <KpiHoverGlow active={hoveredIdx === 4} />
       </div>
 
       {/* 6. Variance of Daily P/L & Tail Risk */}
       <div
-        className="kpi-cell"
+        className={`kpi-cell${isFlashing ? " kpi-refresh-flash" : ""}`}
+        onMouseEnter={() => setHoveredIdx(5)}
+        onMouseLeave={() => setHoveredIdx(null)}
         style={{
+          position: "relative",
           padding: "12px 16px",
           borderRight: "1px solid var(--hairline)",
           borderBottom: "1px solid var(--hairline)",
         }}
         title={`Exact Daily P/L Variance: ${(metrics.daily_pnl_variance ?? 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} USD² | Daily Ret Var: ${((metrics.daily_return_variance ?? 0) * 10000).toFixed(4)} bps² | CVaR 95%: ${fmtPct(metrics.cvar_95 ?? 0, 2)} | Skewness: ${metrics.return_skewness !== null && metrics.return_skewness !== undefined ? metrics.return_skewness.toFixed(2) : "—"}`}
       >
+        <div style={{ position: "relative", zIndex: 1 }}>
         <div className="section-kicker">P/L Variance · CVaR 95%</div>
         <div className="mono-num" style={{ fontSize: 20, fontWeight: 600, marginTop: 4 }}>
           {fmtVarianceUsd(animPnlVar)}
@@ -250,13 +325,18 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
         <div className="mono-num" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
           Daily σ ±{fmtCurrency(metrics.daily_pnl_std ?? 0)} · CVaR95 {fmtPct(metrics.cvar_95 ?? 0, 2)}
         </div>
+        </div>
+        <KpiHoverGlow active={hoveredIdx === 5} />
       </div>
 
       {/* 7. Optional FIRE Survival Rate Ring */}
       {survPct !== null && (
         <div
-          className="kpi-cell"
+          className={`kpi-cell${isFlashing ? " kpi-refresh-flash" : ""}`}
+          onMouseEnter={() => setHoveredIdx(6)}
+          onMouseLeave={() => setHoveredIdx(null)}
           style={{
+            position: "relative",
             padding: "12px 16px",
             borderBottom: "1px solid var(--hairline)",
             display: "flex",
@@ -264,6 +344,7 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
             gap: 12,
           }}
         >
+        <div style={{ position: "relative", zIndex: 1, display: "flex", alignItems: "center", gap: 12, width: "100%" }}>
           <svg width={44} height={44} viewBox="0 0 44 44" aria-label={`Survival Rate ${survPct}%`}>
             <circle cx={22} cy={22} r={ringR} fill="none" stroke="var(--hairline)" strokeWidth={3.5} />
             <circle
@@ -287,6 +368,8 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
             </div>
           </div>
         </div>
+        <KpiHoverGlow active={hoveredIdx === 6} />
+      </div>
       )}
     </div>
   );

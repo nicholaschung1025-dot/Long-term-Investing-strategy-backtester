@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import csv
 import io
-from typing import Any, Literal
+import math
+import threading
+import uuid
+from collections import OrderedDict
+from typing import Any, Callable, Literal
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -23,14 +27,26 @@ from backend.engine.analytics import (
 from backend.engine.ast import StrategyNode, get_builtin_presets, validate_strategy_tree
 from backend.engine.config import BacktestConfig, RebalanceConfig
 from backend.engine.metrics import MetricsSummary, compute_metrics
-from backend.engine.montecarlo import MonteCarloRequest, MonteCarloResult, run_monte_carlo
+from backend.engine.montecarlo import (
+    MonteCarloCancelledError,
+    MonteCarloRequest,
+    MonteCarloResult,
+    run_monte_carlo,
+)
 from backend.engine.simulator import MarketFrame, SimulationResult, run_simulation
-from backend.engine.sweep import SweepRequest, SweepResult, run_parameter_sweep
+from backend.engine.sweep import (
+    SweepCancelledError,
+    SweepRequest,
+    SweepResult,
+    run_parameter_sweep,
+)
 from backend.storage.db import RunDetailRecord, RunSummaryRecord
 
-from .routes_data import get_ctx
+from .routes_data import AppContext, get_ctx
 
 router = APIRouter(prefix="/api/v1", tags=["backtest"])
+
+MAX_SWEEP_JOBS = 32
 
 
 class StrategyRunSpec(BaseModel):
@@ -95,6 +111,128 @@ class SweepApiRequest(BaseModel):
 class SweepApiResponse(BaseModel):
     alignment_notice: AlignmentNotice
     result: SweepResult
+
+
+class SweepJobStatus(BaseModel):
+    job_id: str
+    status: Literal["running", "done", "error", "cancelled"]
+    completed: int
+    total: int
+    alignment_notice: AlignmentNotice | None = None
+    result: SweepResult | None = None
+    error: str | None = None
+
+
+class MonteCarloJobStatus(BaseModel):
+    job_id: str
+    status: Literal["running", "done", "error", "cancelled"]
+    completed: int
+    total: int
+    alignment_notice: AlignmentNotice | None = None
+    result: MonteCarloResult | None = None
+    error: str | None = None
+
+
+class _JobEntry:
+    def __init__(self, status: SweepJobStatus | MonteCarloJobStatus) -> None:
+        self.status = status
+        self.cancel_event = threading.Event()
+
+
+def _prepare_sweep(
+    payload: SweepApiRequest, ctx: AppContext
+) -> tuple[Any, Callable[[list[str], int], MarketFrame], list[AlignmentNotice]]:
+    offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
+    try:
+        val = validate_strategy_tree(payload.tree)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    captured_notice: list[AlignmentNotice] = []
+    all_macro = set(val.macro_series)
+    for axis in payload.sweep.axes:
+        if axis.target == "ast" and axis.path.endswith("series"):
+            all_macro.update(v for v in axis.values if isinstance(v, str))
+
+    def _loader(symbols: list[str], max_warmup: int) -> MarketFrame:
+        frame, notice = align_market_frame(
+            symbols=symbols,
+            start_date=payload.config.start_date,
+            end_date=payload.config.end_date,
+            warmup_days=max_warmup,
+            inflation_mode=payload.config.inflation_mode,
+            fixed_inflation_rate=payload.config.fixed_inflation_rate,
+            cash_yield_mode=payload.config.cash_yield_mode,
+            cache_mgr=ctx.cache_mgr,
+            offline_only=offline,
+            macro_series=sorted(all_macro),
+        )
+        captured_notice.append(notice)
+        return frame
+
+    return val, _loader, captured_notice
+
+
+def _prepare_montecarlo(
+    payload: MonteCarloApiRequest, ctx: AppContext
+) -> tuple[Any, MarketFrame, AlignmentNotice]:
+    offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
+    try:
+        val = validate_strategy_tree(payload.tree)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    symbols = set(val.symbols)
+    if payload.config.dca.drawdown_boost_symbol:
+        symbols.add(payload.config.dca.drawdown_boost_symbol)
+
+    try:
+        market, notice = align_market_frame(
+            symbols=sorted(symbols),
+            start_date=payload.config.start_date,
+            end_date=payload.config.end_date,
+            warmup_days=val.max_warmup_days,
+            inflation_mode=payload.config.inflation_mode,
+            fixed_inflation_rate=payload.config.fixed_inflation_rate,
+            cash_yield_mode=payload.config.cash_yield_mode,
+            cache_mgr=ctx.cache_mgr,
+            offline_only=offline,
+            macro_series=val.macro_series,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return val, market, notice
+
+
+def _job_store(request: Request, attr: str = "sweep_jobs") -> dict[str, Any]:
+    store = getattr(request.app.state, attr, None)
+    if store is None:
+        store = {"lock": threading.Lock(), "jobs": OrderedDict()}
+        setattr(request.app.state, attr, store)
+    return store
+
+
+def _register_job(
+    store: dict[str, Any],
+    job_id: str,
+    status: SweepJobStatus | MonteCarloJobStatus,
+) -> tuple[_JobEntry, SweepJobStatus | MonteCarloJobStatus]:
+    entry = _JobEntry(status)
+    with store["lock"]:
+        jobs: OrderedDict[str, _JobEntry] = store["jobs"]
+        if len(jobs) >= MAX_SWEEP_JOBS:
+            for key, existing in list(jobs.items()):
+                if existing.status.status != "running":
+                    del jobs[key]
+                    break
+            else:
+                jobs.popitem(last=False)
+        jobs[job_id] = entry
+        snapshot = entry.status.model_copy(deep=True)
+    return entry, snapshot
 
 
 def _resolve_preset(value: str):
@@ -273,6 +411,8 @@ def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunRe
                 "alignment_notice": notice.model_dump(),
                 "primary_metrics": primary_metrics,
                 "strategy_names": [s.name for s in strategy_results],
+                "data_fingerprint": notice.data_fingerprint,
+                "symbol_provenance": notice.symbol_provenance,
             },
             full_result_dict=response.model_dump(),
             strategy_id=strategies_spec[0].strategy_id if len(strategies_spec) == 1 else None,
@@ -283,84 +423,222 @@ def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunRe
 
 
 @router.post("/backtest/monte-carlo", response_model=MonteCarloApiResponse)
+@router.post("/backtest/montecarlo", response_model=MonteCarloApiResponse)
 def run_monte_carlo_endpoint(
     payload: MonteCarloApiRequest, request: Request
 ) -> MonteCarloApiResponse:
     # 先執行歷史回測取得真實日報酬與總經對齊序列，再做 Paired Block Bootstrap
     ctx = get_ctx(request)
-    offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
-    try:
-        val = validate_strategy_tree(payload.tree)
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    symbols = set(val.symbols)
-    if payload.config.dca.drawdown_boost_symbol:
-        symbols.add(payload.config.dca.drawdown_boost_symbol)
-
-    try:
-        market, notice = align_market_frame(
-            symbols=sorted(symbols),
-            start_date=payload.config.start_date,
-            end_date=payload.config.end_date,
-            warmup_days=val.max_warmup_days,
-            inflation_mode=payload.config.inflation_mode,
-            fixed_inflation_rate=payload.config.fixed_inflation_rate,
-            cash_yield_mode=payload.config.cash_yield_mode,
-            cache_mgr=ctx.cache_mgr,
-            offline_only=offline,
-            macro_series=val.macro_series,
-        )
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
+    val, market, notice = _prepare_montecarlo(payload, ctx)
     sim = run_simulation(val.tree, payload.config, market)
     mc = run_monte_carlo(sim, market, payload.config, payload.monte_carlo)
     return MonteCarloApiResponse(alignment_notice=notice, result=mc)
+
+
+@router.post("/backtest/montecarlo/jobs", response_model=MonteCarloJobStatus)
+@router.post("/backtest/monte-carlo/jobs", response_model=MonteCarloJobStatus)
+def create_monte_carlo_job(
+    payload: MonteCarloApiRequest, request: Request
+) -> MonteCarloJobStatus:
+    ctx = get_ctx(request)
+    val, market, notice = _prepare_montecarlo(payload, ctx)
+    job_id = uuid.uuid4().hex
+    job = MonteCarloJobStatus(
+        job_id=job_id,
+        status="running",
+        completed=0,
+        total=payload.monte_carlo.horizon_years * 12,
+        alignment_notice=notice,
+    )
+    store = _job_store(request, "mc_jobs")
+    entry, snapshot = _register_job(store, job_id, job)
+
+    def _run() -> None:
+        def _on_progress(completed: int, total_steps: int) -> None:
+            with store["lock"]:
+                current = store["jobs"].get(job_id)
+                if current is not None:
+                    current.status.completed = completed
+                    current.status.total = total_steps
+
+        try:
+            if entry.cancel_event.is_set():
+                raise MonteCarloCancelledError()
+            sim = run_simulation(val.tree, payload.config, market)
+            result = run_monte_carlo(
+                sim,
+                market,
+                payload.config,
+                payload.monte_carlo,
+                on_progress=_on_progress,
+                cancel_event=entry.cancel_event,
+            )
+        except MonteCarloCancelledError:
+            with store["lock"]:
+                current = store["jobs"].get(job_id)
+                if current is not None:
+                    current.status.status = "cancelled"
+        except Exception as exc:  # noqa: BLE001
+            with store["lock"]:
+                current = store["jobs"].get(job_id)
+                if current is not None and current.status.status != "cancelled":
+                    current.status.status = "error"
+                    current.status.error = str(exc)
+        else:
+            with store["lock"]:
+                current = store["jobs"].get(job_id)
+                if current is not None:
+                    if current.cancel_event.is_set():
+                        current.status.status = "cancelled"
+                    else:
+                        current.status.status = "done"
+                        current.status.result = result
+                        current.status.completed = current.status.total
+                        current.status.alignment_notice = notice
+
+    threading.Thread(target=_run, daemon=True).start()
+    return snapshot
+
+
+@router.get("/backtest/montecarlo/jobs/{job_id}", response_model=MonteCarloJobStatus)
+@router.get("/backtest/monte-carlo/jobs/{job_id}", response_model=MonteCarloJobStatus)
+def get_monte_carlo_job(job_id: str, request: Request) -> MonteCarloJobStatus:
+    store = _job_store(request, "mc_jobs")
+    with store["lock"]:
+        entry = store["jobs"].get(job_id)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Monte Carlo job not found")
+        return entry.status.model_copy(deep=True)
+
+
+@router.post(
+    "/backtest/montecarlo/jobs/{job_id}/cancel", response_model=MonteCarloJobStatus
+)
+@router.post(
+    "/backtest/monte-carlo/jobs/{job_id}/cancel", response_model=MonteCarloJobStatus
+)
+def cancel_monte_carlo_job(job_id: str, request: Request) -> MonteCarloJobStatus:
+    store = _job_store(request, "mc_jobs")
+    with store["lock"]:
+        entry = store["jobs"].get(job_id)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Monte Carlo job not found")
+        entry.cancel_event.set()
+        if entry.status.status == "running":
+            entry.status.status = "cancelled"
+        return entry.status.model_copy(deep=True)
 
 
 @router.post("/backtest/sweep", response_model=SweepApiResponse)
 def run_sweep_endpoint(payload: SweepApiRequest, request: Request) -> SweepApiResponse:
     # 網格參數掃描：共用單一最大 warmup MarketFrame，確保所有格點比較區間一致
     ctx = get_ctx(request)
-    offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
-    try:
-        val = validate_strategy_tree(payload.tree)
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    captured_notice: list[AlignmentNotice] = []
-    all_macro = set(val.macro_series)
-    for axis in payload.sweep.axes:
-        if axis.target == "ast" and axis.path.endswith("series"):
-            all_macro.update(v for v in axis.values if isinstance(v, str))
-
-    def _loader(symbols: list[str], max_warmup: int) -> MarketFrame:
-        frame, notice = align_market_frame(
-            symbols=symbols,
-            start_date=payload.config.start_date,
-            end_date=payload.config.end_date,
-            warmup_days=max_warmup,
-            inflation_mode=payload.config.inflation_mode,
-            fixed_inflation_rate=payload.config.fixed_inflation_rate,
-            cash_yield_mode=payload.config.cash_yield_mode,
-            cache_mgr=ctx.cache_mgr,
-            offline_only=offline,
-            macro_series=sorted(all_macro),
-        )
-        captured_notice.append(notice)
-        return frame
+    base, loader, captured_notice = _prepare_sweep(payload, ctx)
 
     try:
-        sweep_res = run_parameter_sweep(val.tree, payload.config, _loader, payload.sweep)
+        sweep_res = run_parameter_sweep(base.tree, payload.config, loader, payload.sweep)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     return SweepApiResponse(alignment_notice=captured_notice[-1], result=sweep_res)
+
+
+@router.post("/backtest/sweep/jobs", response_model=SweepJobStatus)
+def create_sweep_job(payload: SweepApiRequest, request: Request) -> SweepJobStatus:
+    ctx = get_ctx(request)
+    base, loader, captured_notice = _prepare_sweep(payload, ctx)
+
+    preflight_symbols = set(base.symbols)
+    if payload.config.dca.drawdown_boost_symbol:
+        preflight_symbols.add(payload.config.dca.drawdown_boost_symbol)
+    try:
+        loader(sorted(preflight_symbols), base.max_warmup_days)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    total = math.prod(len(axis.values) for axis in payload.sweep.axes)
+    job_id = uuid.uuid4().hex
+    job = SweepJobStatus(
+        job_id=job_id,
+        status="running",
+        completed=0,
+        total=total,
+        alignment_notice=captured_notice[-1] if captured_notice else None,
+    )
+
+    store = _job_store(request)
+    entry, snapshot = _register_job(store, job_id, job)
+
+    def _run() -> None:
+        def _on_progress(completed: int, total_cells: int) -> None:
+            with store["lock"]:
+                current = store["jobs"].get(job_id)
+                if current is not None:
+                    current.status.completed = completed
+                    current.status.total = total_cells
+
+        try:
+            result = run_parameter_sweep(
+                base.tree,
+                payload.config,
+                loader,
+                payload.sweep,
+                on_progress=_on_progress,
+                cancel_event=entry.cancel_event,
+            )
+        except SweepCancelledError:
+            with store["lock"]:
+                current = store["jobs"].get(job_id)
+                if current is not None:
+                    current.status.status = "cancelled"
+        except Exception as exc:  # noqa: BLE001
+            with store["lock"]:
+                current = store["jobs"].get(job_id)
+                if current is not None and current.status.status != "cancelled":
+                    current.status.status = "error"
+                    current.status.error = str(exc)
+        else:
+            with store["lock"]:
+                current = store["jobs"].get(job_id)
+                if current is not None:
+                    if current.cancel_event.is_set():
+                        current.status.status = "cancelled"
+                    else:
+                        current.status.status = "done"
+                        current.status.result = result
+                        current.status.completed = current.status.total
+                        if captured_notice:
+                            current.status.alignment_notice = captured_notice[-1]
+
+    threading.Thread(target=_run, daemon=True).start()
+    return snapshot
+
+
+@router.get("/backtest/sweep/jobs/{job_id}", response_model=SweepJobStatus)
+def get_sweep_job(job_id: str, request: Request) -> SweepJobStatus:
+    store = _job_store(request)
+    with store["lock"]:
+        entry = store["jobs"].get(job_id)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Sweep job not found")
+        return entry.status.model_copy(deep=True)
+
+
+@router.post("/backtest/sweep/jobs/{job_id}/cancel", response_model=SweepJobStatus)
+def cancel_sweep_job(job_id: str, request: Request) -> SweepJobStatus:
+    store = _job_store(request)
+    with store["lock"]:
+        entry = store["jobs"].get(job_id)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Sweep job not found")
+        entry.cancel_event.set()
+        if entry.status.status == "running":
+            entry.status.status = "cancelled"
+        return entry.status.model_copy(deep=True)
 
 
 @router.get("/runs", response_model=list[RunSummaryRecord])
@@ -424,5 +702,8 @@ def export_run(
     return StreamingResponse(
         iter([buf.getvalue()]),
         media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="ledger_{run_id}.csv"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="folio_ledger_{run_id}_v1.csv"',
+            "X-Schema-Version": "v1",
+        },
     )

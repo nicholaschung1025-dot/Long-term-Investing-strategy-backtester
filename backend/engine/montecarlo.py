@@ -8,7 +8,8 @@ inflation and boost correlations of the original history survive resampling.
 from __future__ import annotations
 
 import math
-from typing import Literal
+import threading
+from typing import Callable, Literal
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
@@ -20,6 +21,10 @@ TRADING_DAYS = 252
 DAYS_PER_MONTH = 21
 PERCENTILES = {"p10": 10.0, "p25": 25.0, "p50": 50.0, "p75": 75.0, "p90": 90.0}
 HISTOGRAM_BINS = 12
+
+
+class MonteCarloCancelledError(Exception):
+    pass
 
 
 class _Model(BaseModel):
@@ -148,7 +153,15 @@ def run_monte_carlo(
     market: MarketFrame,
     config: BacktestConfig,
     req: MonteCarloRequest,
+    *,
+    on_progress: Callable[[int, int], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> MonteCarloResult:
+    def _check_cancelled() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise MonteCarloCancelledError()
+
+    _check_cancelled()
     returns = np.asarray(result.twr_daily_returns, dtype=float)
     length = len(returns)
     navs = np.asarray(result.nav_nominal, dtype=float) if result.nav_nominal else np.zeros(1)
@@ -159,6 +172,8 @@ def run_monte_carlo(
     else:
         initial = float(config.initial_capital)
     if length == 0:
+        if on_progress is not None:
+            on_progress(1, 1)
         return _empty_result(req, initial)
 
     dca = req.dca or config.dca
@@ -174,6 +189,7 @@ def run_monte_carlo(
         rng, length, blocks, req.num_simulations, req.block_size
     )[:, :days]
 
+    _check_cancelled()
     sim_ret = returns[indices]
     sim_cpi = cpi_daily[indices]
     sim_ref = ref_daily[indices]
@@ -181,6 +197,7 @@ def run_monte_carlo(
     monthly_growth = _monthly_factors(1.0 + sim_ret, steps)
     monthly_cpi = _monthly_factors(sim_cpi, steps)
     monthly_ref = _monthly_factors(sim_ref, steps)
+    _check_cancelled()
 
     sims = req.num_simulations
     nav = np.full(sims, initial, dtype=float)
@@ -199,6 +216,7 @@ def run_monte_carlo(
     dca_active = dca.frequency != "none" and dca.base_amount > 0.0
 
     for month in range(steps):
+        _check_cancelled()
         year_index = month // 12
 
         if withdraw_period > 0.0:
@@ -237,8 +255,12 @@ def run_monte_carlo(
             slot = (month + 1) // 12
             nominal_years[:, slot] = nav
             real_years[:, slot] = nav / cpi_level
+        if on_progress is not None:
+            on_progress(month + 1, steps)
+        _check_cancelled()
 
     # 逐月累積資產路徑並追蹤破產年份與每年期末名目／實質百分位數
+    _check_cancelled()
     years = list(range(req.horizon_years + 1))
     percentile_nominal = {
         key: np.percentile(nominal_years, q, axis=0).tolist()

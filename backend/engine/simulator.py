@@ -20,6 +20,7 @@ from .ast import StrategyNode, validate_strategy_tree
 from .config import BacktestConfig
 from .evaluator import evaluate_tree_with_trace
 from .indicators import CASH_SYMBOL, TRADING_DAYS, IndicatorCache, build_cash_adj_close
+from .metrics import MonthlyReturnEntry, compute_monthly_returns
 
 LedgerEventType = Literal[
     "INIT",
@@ -60,6 +61,12 @@ class ChartEventMarker(BaseModel):
     label: str
 
 
+class ExecutionDiagnostics(BaseModel):
+    blocked_entries: int = 0
+    min_required_capital: float | None = None
+    blocked_symbols: list[str] = Field(default_factory=list)
+
+
 class SimulationResult(BaseModel):
     dates: list[str]
     nav_nominal: list[float]
@@ -81,6 +88,8 @@ class SimulationResult(BaseModel):
     depleted_date: str | None = None
     shortfall_total: float = 0.0
     active_until: str | None = None
+    diagnostics: ExecutionDiagnostics = Field(default_factory=ExecutionDiagnostics)
+    monthly_returns: list[MonthlyReturnEntry] = Field(default_factory=list)
 
 
 @dataclass
@@ -101,6 +110,7 @@ class MarketFrame:
     cpi_index: pd.Series
     tbill_rate: pd.Series
     macro_series: dict[str, pd.Series] = field(default_factory=dict)
+    ohlcv_frames: dict[str, pd.DataFrame] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -346,6 +356,19 @@ class _PortfolioState:
     net_dividends: float = 0.0
     total_fees_slippage: float = 0.0
     traded_notional: float = 0.0
+    diagnostics: ExecutionDiagnostics = field(default_factory=ExecutionDiagnostics)
+
+    # -- execution diagnostics --------------------------------------------
+    def _record_blocked_entry(self, symbol: str, raw_price: float) -> None:
+        self.diagnostics.blocked_entries += 1
+        slip = self.config.friction.slippage_bps / 10_000.0
+        required_cap = raw_price * (1.0 + slip) + self.config.friction.commission_flat
+        if math.isfinite(required_cap) and required_cap > 0.0:
+            current = self.diagnostics.min_required_capital
+            if current is None or required_cap < current:
+                self.diagnostics.min_required_capital = float(required_cap)
+        if symbol not in self.diagnostics.blocked_symbols:
+            self.diagnostics.blocked_symbols.append(symbol)
 
     # -- valuation ---------------------------------------------------------
     def nav(self, close_prices: dict[str, float]) -> float:
@@ -418,8 +441,17 @@ class _PortfolioState:
             if raw <= 0.0 or weight <= 0.0:
                 desired[symbol] = 0.0
                 continue
-            qty = weight * total_value / raw
-            desired[symbol] = math.floor(qty + 1e-9) if integer else qty
+            target_notional = weight * total_value
+            qty = target_notional / raw
+            target_qty = math.floor(qty + 1e-9) if integer else qty
+            desired[symbol] = target_qty
+            if (
+                integer
+                and target_notional > 0.0
+                and target_qty <= 0.0
+                and self.shares.get(symbol, 0.0) <= 0.0
+            ):
+                self._record_blocked_entry(symbol, raw)
 
         count_turnover = event_type != "INIT"
 
@@ -475,11 +507,15 @@ class _PortfolioState:
                 )
                 available = self.strategic_cash - config.friction.commission_flat
                 if per_share <= 0.0 or available <= 0.0:
+                    if integer and per_share > 0.0:
+                        self._record_blocked_entry(symbol, raw)
                     continue
                 qty = available / per_share
                 if integer:
                     qty = math.floor(qty + 1e-9)
                 if qty <= 0.0:
+                    if integer:
+                        self._record_blocked_entry(symbol, raw)
                     continue
                 exec_price, gross, _commission, fee = _trade_terms(
                     config, raw, qty, is_buy=True
@@ -686,12 +722,16 @@ class _PortfolioState:
             per_share = exec_price + raw * config.friction.commission_bps / 10_000.0
             available = budget - config.friction.commission_flat
             if per_share <= 0.0 or available <= 0.0:
+                if integer and per_share > 0.0 and budget > 0.0:
+                    self._record_blocked_entry(symbol, raw)
                 self.unallocated_cash_pool += budget
                 continue
             qty = available / per_share
             if integer:
                 qty = math.floor(qty + 1e-9)
             if qty <= 0.0:
+                if integer:
+                    self._record_blocked_entry(symbol, raw)
                 self.unallocated_cash_pool += budget
                 continue
             exec_price, gross, commission, fee = _trade_terms(
@@ -703,6 +743,8 @@ class _PortfolioState:
                 if integer:
                     qty = math.floor(qty + 1e-9)
                 if qty <= 0.0:
+                    if integer:
+                        self._record_blocked_entry(symbol, raw)
                     self.unallocated_cash_pool += budget
                     continue
                 exec_price, gross, commission, fee = _trade_terms(
@@ -871,7 +913,9 @@ def run_simulation(
     for macro_name, macro_vals in market.macro_series.items():
         adj_close_map[f"MACRO:{macro_name}"] = macro_vals
     indicator_cache = IndicatorCache(
-        adj_close_map, effective_start_idx=start
+        adj_close_map,
+        effective_start_idx=start,
+        ohlcv_map=getattr(market, "ohlcv_frames", None),
     )
 
     state = _PortfolioState(config=config)
@@ -1290,6 +1334,14 @@ def run_simulation(
     )
 
     active_until = depleted_date if depleted_date is not None else (result_dates[-1] if result_dates else None)
+    monthly_return_entries = (
+        compute_monthly_returns(
+            pd.DatetimeIndex(result_dates),
+            pd.Series(nav_nominal, index=pd.DatetimeIndex(result_dates), dtype=float),
+        )
+        if result_dates
+        else []
+    )
 
     return SimulationResult(
         dates=result_dates,
@@ -1312,4 +1364,6 @@ def run_simulation(
         depleted_date=depleted_date,
         shortfall_total=shortfall_total,
         active_until=active_until,
+        diagnostics=state.diagnostics,
+        monthly_returns=monthly_return_entries,
     )

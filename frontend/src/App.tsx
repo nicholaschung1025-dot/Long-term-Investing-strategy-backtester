@@ -21,6 +21,7 @@ import { LibraryDataPage } from "./pages/LibraryDataPage";
 import { StressTestPage } from "./pages/StressTestPage";
 import { WorkbenchPage } from "./pages/WorkbenchPage";
 import { unwrapRunDetail } from "./utils/runs";
+import { loadWorkspaceState, saveWorkspaceState } from "./utils/workspace";
 
 const INITIAL_TREE: StrategyNode = ensureNodeIds({
   type: "weight",
@@ -32,6 +33,9 @@ const INITIAL_TREE: StrategyNode = ensureNodeIds({
   ],
 });
 
+// Captured once at module load so loadWorkspaceState() is not re-parsed per state initializer.
+const restoredWorkspace = loadWorkspaceState();
+
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem("folio-theme");
@@ -39,24 +43,28 @@ export const App: React.FC = () => {
   });
   const [activeTab, setActiveTab] = useState<MainTab>("workbench");
   const [presets, setPresets] = useState<StrategyPreset[]>([]);
-  const [selectedPresetId, setSelectedPresetId] = useState<string>("");
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(restoredWorkspace?.selectedPresetId ?? "");
   const [savedStrategies, setSavedStrategies] = useState<StrategyRecord[]>([]);
   const [comparisonSets, setComparisonSets] = useState<ComparisonSetRecord[]>([]);
   const [tickers, setTickers] = useState<CacheMeta[]>([]);
   const [runs, setRuns] = useState<RunSummaryRecord[]>([]);
 
-  const [strategyName, setStrategyName] = useState("60/40 Classic");
-  const [tree, setTree] = useState<StrategyNode>(INITIAL_TREE);
-  const [config, setConfig] = useState<BacktestConfig>(() => createDefaultConfig());
-  const [benchmarks, setBenchmarks] = useState<BenchmarkSpec[]>([
-    { kind: "ticker", value: "SPY", label: "SPY" },
-  ]);
+  const [strategyName, setStrategyName] = useState(restoredWorkspace?.strategyName ?? "60/40 Classic");
+  const [tree, setTree] = useState<StrategyNode>(() =>
+    restoredWorkspace ? ensureNodeIds(restoredWorkspace.tree) : INITIAL_TREE,
+  );
+  const [config, setConfig] = useState<BacktestConfig>(() => restoredWorkspace?.config ?? createDefaultConfig());
+  const [benchmarks, setBenchmarks] = useState<BenchmarkSpec[]>(
+    restoredWorkspace?.benchmarks ?? [{ kind: "ticker", value: "SPY", label: "SPY" }],
+  );
 
-  const [offlineOnly, setOfflineOnly] = useState(false);
+  const [offlineOnly, setOfflineOnly] = useState(restoredWorkspace?.offlineOnly ?? false);
   const [isRunning, setIsRunning] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [runResult, setRunResult] = useState<BacktestRunResponse | null>(null);
+  const [provenanceDrift, setProvenanceDrift] = useState<string[]>([]);
+  const [snapshotFingerprint, setSnapshotFingerprint] = useState<string | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -83,6 +91,9 @@ export const App: React.FC = () => {
     async (override?: { name?: string; tree?: StrategyNode; config?: BacktestConfig }) => {
       setIsRunning(true);
       setStatusError(null);
+      // Fresh run: any previous snapshot provenance drift no longer applies.
+      setProvenanceDrift([]);
+      setSnapshotFingerprint(null);
       try {
         const activeName = override?.name ?? strategyName;
         const activeTree = override?.tree ?? tree;
@@ -112,7 +123,7 @@ export const App: React.FC = () => {
     (async () => {
       try {
         const { presets: loadedPresets } = await refreshMetadata();
-        if (!mounted || !loadedPresets.length) return;
+        if (!mounted || restoredWorkspace || !loadedPresets.length) return;
         const first = loadedPresets[0];
         const hydrated = ensureNodeIds(first.tree);
         setSelectedPresetId(first.id);
@@ -127,6 +138,21 @@ export const App: React.FC = () => {
       mounted = false;
     };
   }, [refreshMetadata]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveWorkspaceState({
+        version: 1,
+        strategyName,
+        selectedPresetId,
+        tree,
+        config,
+        benchmarks,
+        offlineOnly,
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [strategyName, selectedPresetId, tree, config, benchmarks, offlineOnly]);
 
   const handleSelectPreset = (id: string) => {
     setSelectedPresetId(id);
@@ -200,6 +226,8 @@ export const App: React.FC = () => {
             onSaveStrategy={() => void handleSaveStrategy()}
             isSaving={isSaving}
             availableSymbols={tickers.filter((t) => t.source !== "fred").map((t) => t.symbol)}
+            provenanceDrift={provenanceDrift}
+            snapshotFingerprint={snapshotFingerprint}
           />
         )}
 
@@ -253,6 +281,28 @@ export const App: React.FC = () => {
                 }
                 setStatusError(null);
                 setRunResult(unwrapped);
+                // Compare snapshot data provenance against the current cache.
+                const notice = unwrapped.alignment_notice;
+                setSnapshotFingerprint(notice.data_fingerprint ?? null);
+                const drift: string[] = [];
+                if (notice.symbol_provenance) {
+                  const snapTime = Date.parse(loaded.created_at);
+                  for (const [sym, prov] of Object.entries(notice.symbol_provenance)) {
+                    const meta = tickers.find((t) => t.symbol === sym);
+                    if (!meta) continue;
+                    const m = prov.match(/(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})/);
+                    const spanOutOfBounds = Boolean(m && (m[1] < meta.first_date || m[2] > meta.last_date));
+                    const cacheUpdatedAfter =
+                      Number.isFinite(snapTime) &&
+                      Date.parse(meta.last_fetched_at) > snapTime;
+                    if (spanOutOfBounds || cacheUpdatedAfter) {
+                      drift.push(
+                        `${sym}: snapshot ${m ? `${m[1]}..${m[2]}` : "saved"}, cache ${meta.first_date}..${meta.last_date} (updated ${meta.last_fetched_at.slice(0, 10)})`,
+                      );
+                    }
+                  }
+                }
+                setProvenanceDrift(drift);
                 setStrategyName(loaded.title || unwrapped.strategies[0].name);
                 setActiveTab("workbench");
               } catch (e) {

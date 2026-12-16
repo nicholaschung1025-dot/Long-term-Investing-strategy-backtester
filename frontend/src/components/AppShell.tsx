@@ -1,11 +1,10 @@
 import React from "react";
-import { motion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
   Database,
   GitCompareArrows,
   Layers,
-  Loader2,
   Moon,
   Play,
   SlidersHorizontal,
@@ -13,6 +12,8 @@ import {
   WifiOff,
 } from "lucide-react";
 import type { AlignmentNotice, MainTab, StrategyPreset, ThemeMode } from "../api/types";
+import { AmbientBackdrop } from "./AmbientBackdrop";
+import { StatefulButton } from "./StatefulButton";
 
 interface AppShellProps {
   activeTab: MainTab;
@@ -63,7 +64,8 @@ export const AppShell: React.FC<AppShellProps> = ({
   children,
 }) => {
   return (
-    <div style={{ display: "flex", flexDirection: "column", minHeight: "100vh" }}>
+    <div style={{ display: "flex", flexDirection: "column", minHeight: "100vh", position: "relative", zIndex: 1 }}>
+      <AmbientBackdrop />
       <header
         className="frosted no-print"
         style={{
@@ -83,7 +85,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         <div style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
             <SlidersHorizontal size={16} color="var(--accent)" />
-            <span className="serif-title" style={{ fontSize: 18, fontWeight: 600 }}>
+            <span className="serif-title shiny-text" style={{ fontSize: 18, fontWeight: 600 }}>
               FOLIO
             </span>
             <span
@@ -210,17 +212,36 @@ export const AppShell: React.FC<AppShellProps> = ({
             {theme === "light" ? <Moon size={14} /> : <Sun size={14} />}
           </button>
 
-          <button
-            type="button"
+          <StatefulButton
             className="btn btn-primary"
             onClick={onRunBacktest}
             disabled={isRunning}
             style={{ minWidth: 112 }}
+            isLoading={isRunning}
+            hasError={Boolean(statusError)}
+            doneLabel="Done"
+            loadingLabel="Running"
+            icon={<Play size={13} />}
           >
-            {isRunning ? <Loader2 size={14} className="spin" /> : <Play size={14} />}
-            <span>{isRunning ? "Running..." : "Run Backtest"}</span>
-          </button>
+            Run
+          </StatefulButton>
         </div>
+
+        <AnimatePresence>
+          {isRunning && (
+            <motion.div
+              key="run-progress"
+              className="run-progress-track"
+              role="progressbar"
+              aria-label="Running backtest"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0, transition: { duration: 0.15 } }}
+            >
+              <div className="run-progress-bar" />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </header>
 
       <main style={{ flex: 1, minHeight: 0 }}>{children}</main>
