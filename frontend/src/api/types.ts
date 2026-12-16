@@ -10,7 +10,25 @@ export type IndicatorKind =
   | "cum_return"
   | "rsi"
   | "drawdown"
-  | "volatility";
+  | "volatility"
+  | "bb_upper"
+  | "bb_mid"
+  | "bb_lower"
+  | "atr"
+  | "adx"
+  | "plus_di"
+  | "minus_di"
+  | "stoch_k"
+  | "stoch_d"
+  | "willr"
+  | "cci"
+  | "vwap"
+  | "obv"
+  | "macd"
+  | "macd_signal"
+  | "macd_hist";
+
+export type Timeframe = "daily" | "weekly";
 
 export type MacroSeriesId =
   | "CPI_YOY"
@@ -20,7 +38,7 @@ export type MacroSeriesId =
   | "FEDFUNDS"
   | "UNRATE";
 
-export type CompareOperator = ">" | ">=" | "<" | "<=";
+export type CompareOperator = ">" | ">=" | "<" | "<=" | "crosses_above" | "crosses_below";
 export type Combinator = "AND" | "OR";
 
 export type Operand =
@@ -33,6 +51,7 @@ export type Operand =
       symbol: string;
       indicator: IndicatorKind;
       window?: number | null;
+      timeframe?: Timeframe;
     }
   | {
       kind: "macro";
@@ -267,6 +286,18 @@ export interface ChartEventMarker {
   label: string;
 }
 
+export interface ExecutionDiagnostics {
+  blocked_entries: number;
+  min_required_capital: number | null;
+  blocked_symbols: string[];
+}
+
+export interface MonthlyReturnEntry {
+  year: number;
+  month: number;
+  return_pct: number;
+}
+
 export interface SimulationResult {
   dates: string[];
   nav_nominal: number[];
@@ -288,6 +319,8 @@ export interface SimulationResult {
   depleted_date: string | null;
   shortfall_total: number;
   active_until: string | null;
+  diagnostics?: ExecutionDiagnostics;
+  monthly_returns?: MonthlyReturnEntry[];
 }
 
 export interface MetricsSummary {
