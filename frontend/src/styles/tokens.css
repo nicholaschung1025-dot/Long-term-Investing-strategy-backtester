@@ -550,15 +550,6 @@ textarea {
   }
 }
 
-/* ── Slice U1: interactive dot grid canvas ── */
-.ambient-dot-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0.42;
-}
-
 /* ── Slice U1: periodic metallic sheen text ── */
 .shiny-text {
   background-image: linear-gradient(110deg, var(--text-primary) 35%, var(--accent) 50%, var(--text-primary) 65%);
