@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as echarts from "echarts";
+import { AnimatePresence, motion } from "framer-motion";
+import { ChevronDown } from "lucide-react";
 import type { ThemeMode } from "../../api/types";
 
 let glLoaded = false;
@@ -218,19 +220,35 @@ export const EChartBox: React.FC<EChartBoxProps> = ({
               onClick={() => setShowTable((s) => !s)}
             >
               Data Table
+              <ChevronDown
+                size={13}
+                style={{
+                  transform: showTable ? "rotate(180deg)" : "rotate(0deg)",
+                  transition: "transform 160ms ease-out",
+                }}
+              />
             </button>
           </div>
-          {showTable && (
-            <div
-              style={{
-                maxHeight: 260,
-                overflowY: "auto",
-                border: "1px solid var(--hairline)",
-                borderRadius: 8,
-                background: "var(--bg-surface)",
-                marginBottom: 8,
-              }}
-            >
+          <AnimatePresence initial={false}>
+            {showTable && (
+              <motion.div
+                key="chart-data-table"
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: "auto", opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: 0.18, ease: "easeOut" }}
+                style={{ overflow: "hidden" }}
+              >
+                <div
+                  style={{
+                    maxHeight: 260,
+                    overflowY: "auto",
+                    border: "1px solid var(--hairline)",
+                    borderRadius: 8,
+                    background: "var(--bg-surface)",
+                    marginBottom: 8,
+                  }}
+                >
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11.5 }}>
                 <caption
                   style={{
@@ -288,8 +306,10 @@ export const EChartBox: React.FC<EChartBoxProps> = ({
                   ))}
                 </tbody>
               </table>
-            </div>
-          )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </>
       )}
     </>

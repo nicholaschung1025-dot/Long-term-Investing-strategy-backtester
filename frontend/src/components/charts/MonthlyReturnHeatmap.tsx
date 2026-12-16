@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import type { MonthlyReturnEntry } from "../../api/types";
 import { fmtPct } from "../../utils/format";
 
@@ -69,6 +69,8 @@ export const MonthlyReturnHeatmap: React.FC<MonthlyReturnHeatmapProps> = ({
   nav,
   title,
 }) => {
+  const [hovered, setHovered] = useState<{ year: number; month: number } | null>(null);
+
   const years = useMemo(() => {
     const entries = buildEntries(monthlyReturns, dates, nav);
     const byYear = new Map<number, (MonthlyReturnEntry | null)[]>();
@@ -136,8 +138,13 @@ export const MonthlyReturnHeatmap: React.FC<MonthlyReturnHeatmapProps> = ({
             <th scope="col" style={{ ...thBase, textAlign: "left" }}>
               Year
             </th>
-            {MONTH_LABELS.map((m) => (
-              <th key={m} scope="col" style={{ ...thBase, padding: "5px 4px" }}>
+            {MONTH_LABELS.map((m, mIdx) => (
+              <th
+                key={m}
+                scope="col"
+                className={hovered?.month === mIdx + 1 ? "heatmap-axis-active" : undefined}
+                style={{ ...thBase, padding: "5px 4px" }}
+              >
                 {m}
               </th>
             ))}
@@ -146,36 +153,41 @@ export const MonthlyReturnHeatmap: React.FC<MonthlyReturnHeatmapProps> = ({
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody onMouseLeave={() => setHovered(null)}>
           {years.map(({ year, months, ytd }) => (
             <tr key={year} style={{ borderBottom: "1px solid var(--hairline)" }}>
               <th
                 scope="row"
-                className="mono-num"
+                className={`mono-num${hovered?.year === year ? " heatmap-axis-active" : ""}`}
                 style={{ padding: "5px 6px", textAlign: "left", fontWeight: 600 }}
               >
                 {year}
               </th>
-              {months.map((e, idx) =>
-                e ? (
+              {months.map((e, idx) => {
+                const isExact = hovered?.year === year && hovered.month === idx + 1;
+                const isCross = hovered !== null && !isExact && (hovered.year === year || hovered.month === idx + 1);
+                const cellCls = `mono-num heatmap-cell${isCross ? " heatmap-cross-tint" : ""}${isExact ? " heatmap-cell-active" : ""}`;
+                return e ? (
                   <td
                     key={idx}
-                    className="mono-num"
+                    className={cellCls}
                     style={{ padding: "5px 4px", textAlign: "right", ...cellStyle(e.return_pct) }}
                     title={`${MONTH_LABELS[idx]} ${year}: ${fmtPct(e.return_pct, 2, true)}`}
+                    onMouseEnter={() => setHovered({ year, month: idx + 1 })}
                   >
                     {fmtPct(e.return_pct, 1, true)}
                   </td>
                 ) : (
                   <td
                     key={idx}
-                    className="mono-num"
+                    className={cellCls}
                     style={{ padding: "5px 4px", textAlign: "right", color: "var(--text-muted)" }}
+                    onMouseEnter={() => setHovered({ year, month: idx + 1 })}
                   >
                     —
                   </td>
-                ),
-              )}
+                );
+              })}
               <td
                 className="mono-num"
                 style={{

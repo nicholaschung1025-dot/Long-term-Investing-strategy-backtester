@@ -95,6 +95,20 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
   const animSharpe = useRollingNumber(metrics.sharpe_ratio);
   const animPnlVar = useRollingNumber(metrics.daily_pnl_variance ?? 0);
 
+  // Flash KPI cells when a new backtest result arrives (skip initial mount).
+  const [isFlashing, setIsFlashing] = useState(false);
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      return;
+    }
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    setIsFlashing(true);
+    const timer = window.setTimeout(() => setIsFlashing(false), 300);
+    return () => window.clearTimeout(timer);
+  }, [metrics]);
+
   const navSeries = simulation
     ? inflationAdjusted
       ? simulation.nav_real
@@ -125,7 +139,7 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
     >
       {/* 1. Ending Value */}
       <div
-        className="kpi-cell"
+        className={`kpi-cell${isFlashing ? " kpi-refresh-flash" : ""}`}
         style={{
           padding: "12px 16px",
           borderRight: "1px solid var(--hairline)",
@@ -150,7 +164,7 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
 
       {/* 2. TWR CAGR */}
       <div
-        className="kpi-cell"
+        className={`kpi-cell${isFlashing ? " kpi-refresh-flash" : ""}`}
         style={{
           padding: "12px 16px",
           borderRight: "1px solid var(--hairline)",
@@ -176,7 +190,7 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
 
       {/* 3. XIRR */}
       <div
-        className="kpi-cell"
+        className={`kpi-cell${isFlashing ? " kpi-refresh-flash" : ""}`}
         style={{
           padding: "12px 16px",
           borderRight: "1px solid var(--hairline)",
@@ -194,7 +208,7 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
 
       {/* 4. Max Drawdown */}
       <div
-        className="kpi-cell"
+        className={`kpi-cell${isFlashing ? " kpi-refresh-flash" : ""}`}
         style={{
           padding: "12px 16px",
           borderRight: "1px solid var(--hairline)",
@@ -217,7 +231,7 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
 
       {/* 5. Risk-Adjusted & Friction */}
       <div
-        className="kpi-cell"
+        className={`kpi-cell${isFlashing ? " kpi-refresh-flash" : ""}`}
         style={{
           padding: "12px 16px",
           borderRight: "1px solid var(--hairline)",
@@ -235,7 +249,7 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
 
       {/* 6. Variance of Daily P/L & Tail Risk */}
       <div
-        className="kpi-cell"
+        className={`kpi-cell${isFlashing ? " kpi-refresh-flash" : ""}`}
         style={{
           padding: "12px 16px",
           borderRight: "1px solid var(--hairline)",
@@ -255,7 +269,7 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
       {/* 7. Optional FIRE Survival Rate Ring */}
       {survPct !== null && (
         <div
-          className="kpi-cell"
+          className={`kpi-cell${isFlashing ? " kpi-refresh-flash" : ""}`}
           style={{
             padding: "12px 16px",
             borderBottom: "1px solid var(--hairline)",
