@@ -100,6 +100,78 @@ export function ensureNodeIds(node: StrategyNode): StrategyNode {
   };
 }
 
+/* Deterministic structural paths: "root", "root.then", "root.else", "root.0",
+   "root.cond.0.left", "root.cond.0.right". */
+const WINDOWED_INDICATORS = ["sma", "ema", "cum_return", "volatility"];
+
+export function collectNodeErrors(node: StrategyNode): Record<string, string> {
+  const errors: Record<string, string> = {};
+
+  const visit = (cur: StrategyNode, path: string): void => {
+    if (cur.type === "asset") {
+      if (!cur.symbol.trim()) errors[path] = "Enter a ticker";
+      return;
+    }
+    if (cur.type === "weight") {
+      if (cur.method === "specified") {
+        const weights = cur.weights ?? [];
+        if (weights.some((w) => w < 0)) {
+          errors[path] = "Weights must be ≥ 0%";
+        } else {
+          const sum = weights.reduce((a, b) => a + b, 0);
+          if (sum > 1.0001) errors[path] = `Weights sum to ${(sum * 100).toFixed(1)}% (> 100%)`;
+        }
+      }
+      if (cur.method === "inverse_vol" && (cur.lookback_days ?? 0) < 2) {
+        errors[path] = "Lookback must be ≥ 2d";
+      }
+      cur.children.forEach((child, idx) => visit(child, `${path}.${idx}`));
+      return;
+    }
+    if (cur.type === "if_else") {
+      cur.conditions.forEach((cond, idx) => {
+        const sides: [Operand, "left" | "right"][] = [
+          [cond.left, "left"],
+          [cond.right, "right"],
+        ];
+        for (const [op, side] of sides) {
+          if (op.kind !== "indicator") continue;
+          const key = `${path}.cond.${idx}.${side}`;
+          if (!op.symbol.trim()) {
+            errors[key] = "Enter ticker";
+          } else if (WINDOWED_INDICATORS.includes(op.indicator) && (!op.window || op.window < 1)) {
+            errors[key] = "Window must be ≥ 1";
+          }
+        }
+      });
+      visit(cur.then_branch, `${path}.then`);
+      visit(cur.else_branch, `${path}.else`);
+      return;
+    }
+    if (cur.candidates.length === 0 || cur.candidates.some((c) => !c.symbol.trim())) {
+      errors[path] = "Enter candidate tickers";
+    } else if (cur.count > cur.candidates.length) {
+      errors[path] = `Count exceeds ${cur.candidates.length} candidates`;
+    } else if (cur.window < 1) {
+      errors[path] = "Window must be ≥ 1";
+    }
+  };
+
+  visit(node, "root");
+  return errors;
+}
+
+export function formatShortValidationError(raw: string): string {
+  let msg = raw
+    .replace(/\d+ validation errors? for [^\n]+\n?/g, "")
+    .replace(/For further information visit https:\/\/errors\.pydantic\.dev\/\S+/g, "")
+    .replace(/\[type=[^\]]+\]/g, "")
+    .replace(/^.*?Value error,\s*/s, "");
+  msg = msg.replace(/\s+/g, " ").trim();
+  if (!msg) return "Invalid strategy configuration.";
+  return msg.length > 90 ? `${msg.slice(0, 89)}…` : msg;
+}
+
 function defaultAsset(symbol = ""): AssetNode {
   return { id: genNodeId("as"), type: "asset", symbol };
 }
@@ -494,6 +566,28 @@ const OperandEditor: React.FC<{
   );
 };
 
+const InlineErrorBadge: React.FC<{ message: string }> = ({ message }) => (
+  <span
+    role="alert"
+    style={{
+      display: "inline-flex",
+      alignItems: "center",
+      gap: 4,
+      borderRadius: 4,
+      padding: "2px 7px",
+      fontSize: 11,
+      lineHeight: 1.3,
+      fontWeight: 500,
+      border: "1px solid color-mix(in srgb, var(--negative) 40%, transparent)",
+      background: "color-mix(in srgb, var(--negative) 10%, var(--bg-surface-elevated))",
+      color: "var(--negative)",
+    }}
+  >
+    <AlertTriangle size={11} style={{ flexShrink: 0 }} />
+    <span>{message}</span>
+  </span>
+);
+
 interface NodeBlockProps {
   node: StrategyNode;
   depth: number;
@@ -510,6 +604,8 @@ interface NodeBlockProps {
   labelBadge?: string;
   strategySymbols: string[];
   cachedSymbols: string[];
+  nodePath: string;
+  nodeErrors: Record<string, string>;
 }
 
 const NodeBlock: React.FC<NodeBlockProps> = ({
@@ -524,9 +620,12 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
   labelBadge,
   strategySymbols,
   cachedSymbols,
+  nodePath,
+  nodeErrors,
 }) => {
   const isLit = Boolean(hoveredDate && node.id && activeNodeIds.has(node.id));
   const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const nodeError = nodeErrors[nodePath] ?? null;
 
   const railColor = isLit
     ? "var(--accent)"
@@ -626,15 +725,24 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
           </select>
 
           {node.type === "asset" && (
-            <input
-              type="text"
-              className="input mono-num"
-              style={{ width: 104, height: 26, fontWeight: 600, textTransform: "uppercase" }}
-              value={node.symbol}
-              onChange={(e) => onChange({ ...node, symbol: e.target.value.toUpperCase() })}
-              placeholder="TICKER"
-              list="folio-asset-symbol-options"
-            />
+            <>
+              <input
+                type="text"
+                className="input mono-num"
+                style={{
+                  width: 104,
+                  height: 26,
+                  fontWeight: 600,
+                  textTransform: "uppercase",
+                  ...(nodeError ? { borderColor: "var(--negative)" } : {}),
+                }}
+                value={node.symbol}
+                onChange={(e) => onChange({ ...node, symbol: e.target.value.toUpperCase() })}
+                placeholder="TICKER"
+                list="folio-asset-symbol-options"
+              />
+              {nodeError && <InlineErrorBadge message={nodeError} />}
+            </>
           )}
 
           {node.type === "weight" && (
@@ -673,6 +781,7 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
               )}
             </>
           )}
+          {node.type === "weight" && nodeError && <InlineErrorBadge message={nodeError} />}
 
           {node.type === "if_else" && (
             <select
@@ -750,6 +859,8 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
                 <NodeBlock
                   node={child}
                   depth={depth + 1}
+                  nodePath={`${nodePath}.${idx}`}
+                  nodeErrors={nodeErrors}
                   hoveredDate={hoveredDate}
                   activeNodeIds={activeNodeIds}
                   strategySymbols={strategySymbols}
@@ -848,7 +959,10 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
       {/* Body for IfElseNode */}
       {node.type === "if_else" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {node.conditions.map((cond, idx) => (
+          {node.conditions.map((cond, idx) => {
+            const condErr =
+              nodeErrors[`${nodePath}.cond.${idx}.left`] ?? nodeErrors[`${nodePath}.cond.${idx}.right`];
+            return (
             <div
               key={idx}
               style={{
@@ -911,8 +1025,10 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
                   <Trash2 size={12} />
                 </button>
               )}
+              {condErr && <InlineErrorBadge message={condErr} />}
             </div>
-          ))}
+          );
+          })}
 
           <div>
             <button
@@ -934,6 +1050,8 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
           <NodeBlock
             node={node.then_branch}
             depth={depth + 1}
+            nodePath={`${nodePath}.then`}
+            nodeErrors={nodeErrors}
             labelBadge="THEN"
             hoveredDate={hoveredDate}
             activeNodeIds={activeNodeIds}
@@ -944,6 +1062,8 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
           <NodeBlock
             node={node.else_branch}
             depth={depth + 1}
+            nodePath={`${nodePath}.else`}
+            nodeErrors={nodeErrors}
             labelBadge="ELSE"
             hoveredDate={hoveredDate}
             activeNodeIds={activeNodeIds}
@@ -981,7 +1101,12 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
               type="number"
               min={1}
               className="input mono-num"
-              style={{ width: 52, height: 26, fontSize: 12 }}
+              style={{
+                width: 52,
+                height: 26,
+                fontSize: 12,
+                ...(nodeError?.startsWith("Count") ? { borderColor: "var(--negative)" } : {}),
+              }}
               value={node.count}
               onChange={(e) => onChange({ ...node, count: Math.max(1, Number(e.target.value) || 1) })}
             />
@@ -1002,7 +1127,12 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
               type="number"
               min={5}
               className="input mono-num"
-              style={{ width: 60, height: 26, fontSize: 12 }}
+              style={{
+                width: 60,
+                height: 26,
+                fontSize: 12,
+                ...(nodeError?.startsWith("Window") ? { borderColor: "var(--negative)" } : {}),
+              }}
               value={node.window}
               onChange={(e) => onChange({ ...node, window: Math.max(5, Number(e.target.value) || 60) })}
             />
@@ -1023,7 +1153,13 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
             <input
               type="text"
               className="input mono-num"
-              style={{ flex: 1, height: 26, fontSize: 12, textTransform: "uppercase" }}
+              style={{
+                flex: 1,
+                height: 26,
+                fontSize: 12,
+                textTransform: "uppercase",
+                ...(nodeError?.startsWith("Enter candidate") ? { borderColor: "var(--negative)" } : {}),
+              }}
               value={node.candidates.map((c) => c.symbol).join(", ")}
               onChange={(e) => {
                 const syms = e.target.value
@@ -1039,6 +1175,7 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
               }}
               placeholder="SPY, QQQ, IEF, GLD"
             />
+            {nodeError && <InlineErrorBadge message={nodeError} />}
           </div>
         </div>
       )}
@@ -1077,6 +1214,8 @@ export const StrategyTreeEditor: React.FC<StrategyTreeEditorProps> = ({
   const [jsonErr, setJsonErr] = useState<string | null>(null);
   const [valInfo, setValInfo] = useState<ValidateStrategyResponse | null>(null);
   const [valErr, setValErr] = useState<string | null>(null);
+  const nodeErrors = React.useMemo(() => collectNodeErrors(tree), [tree]);
+  const hasInlineErrors = Object.keys(nodeErrors).length > 0;
 
   useEffect(() => {
     if (mode === "visual") {
@@ -1086,6 +1225,11 @@ export const StrategyTreeEditor: React.FC<StrategyTreeEditorProps> = ({
   }, [tree, mode]);
 
   useEffect(() => {
+    if (hasInlineErrors) {
+      setValInfo(null);
+      setValErr(null);
+      return;
+    }
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void api
@@ -1105,7 +1249,7 @@ export const StrategyTreeEditor: React.FC<StrategyTreeEditorProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [tree]);
+  }, [tree, hasInlineErrors]);
 
   const applyJson = () => {
     try {
@@ -1212,13 +1356,9 @@ export const StrategyTreeEditor: React.FC<StrategyTreeEditorProps> = ({
       </div>
 
       {/* Live AST Validation Status */}
-      {valErr ? (
-        <div
-          className="tag-pill danger"
-          style={{ width: "100%", justifyContent: "flex-start", marginBottom: 8, fontSize: 11.5 }}
-        >
-          <AlertTriangle size={12} style={{ flexShrink: 0 }} />
-          <span>{valErr}</span>
+      {hasInlineErrors ? null : valErr ? (
+        <div style={{ marginBottom: 8 }}>
+          <InlineErrorBadge message={formatShortValidationError(valErr)} />
         </div>
       ) : valInfo ? (
         <div
@@ -1253,6 +1393,8 @@ export const StrategyTreeEditor: React.FC<StrategyTreeEditorProps> = ({
         <NodeBlock
           node={tree}
           depth={0}
+          nodePath="root"
+          nodeErrors={nodeErrors}
           onChange={onChange}
           hoveredDate={hoveredDate}
           activeNodeIds={activeNodeIds}

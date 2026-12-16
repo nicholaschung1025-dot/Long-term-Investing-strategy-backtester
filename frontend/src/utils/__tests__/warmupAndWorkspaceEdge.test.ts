@@ -11,7 +11,12 @@ import type {
   WeightNode,
 } from "../../api/types";
 import { createDefaultConfig } from "../../api/client";
-import { estimateOperandWarmupDays, estimateTreeWarmupDays } from "../../components/StrategyTreeEditor";
+import {
+  collectNodeErrors,
+  estimateOperandWarmupDays,
+  estimateTreeWarmupDays,
+  formatShortValidationError,
+} from "../../components/StrategyTreeEditor";
 import {
   WORKSPACE_STORAGE_KEY,
   loadWorkspaceState,
@@ -168,6 +173,48 @@ describe("estimateTreeWarmupDays - deeply nested tree", () => {
       else_branch: asset("IEF"),
     };
     expect(estimateTreeWarmupDays(tree)).toBe(300);
+  });
+});
+
+/* ─────────────────── collectNodeErrors / formatShortValidationError ─────────────────── */
+
+describe("collectNodeErrors", () => {
+  it("flags an empty AssetNode inside IfElse at root.then", () => {
+    const tree: IfElseNode = {
+      type: "if_else",
+      combinator: "AND",
+      conditions: [{ left: constant(0), operator: ">", right: constant(0) }],
+      then_branch: asset(""),
+      else_branch: asset("SPY"),
+    };
+    expect(collectNodeErrors(tree)).toEqual({ "root.then": "Enter a ticker" });
+  });
+
+  it("flags WeightNode 'specified' weights summing over 100%", () => {
+    const node: WeightNode = {
+      type: "weight",
+      method: "specified",
+      weights: [0.6, 0.5],
+      children: [asset("SPY"), asset("QQQ")],
+    };
+    expect(collectNodeErrors(node)["root"]).toBe("Weights sum to 110.0% (> 100%)");
+  });
+
+  it("flags FilterRankNode count exceeding candidates", () => {
+    const node: FilterRankNode = { ...filterRank(126, "equal", undefined), count: 3 };
+    expect(collectNodeErrors(node)["root"]).toBe("Count exceeds 2 candidates");
+  });
+});
+
+describe("formatShortValidationError", () => {
+  it("strips Pydantic boilerplate from a multi-line tagged-union error", () => {
+    const raw = [
+      "1 validation error for BacktestRequest",
+      "strategy.then_branch.union[tagged-union-0].symbol",
+      "  Value error, symbol must not be empty [type=value_error, input_value='', input_type=string]",
+      "For further information visit https://errors.pydantic.dev/2.10/v/value_error",
+    ].join("\n");
+    expect(formatShortValidationError(raw)).toBe("symbol must not be empty");
   });
 });
 
