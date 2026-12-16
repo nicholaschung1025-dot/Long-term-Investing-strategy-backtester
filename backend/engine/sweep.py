@@ -9,7 +9,9 @@ from __future__ import annotations
 import copy
 import itertools
 import math
+import os
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -170,6 +172,9 @@ def run_parameter_sweep(
     config: BacktestConfig,
     market_loader: Callable[[list[str], int], MarketFrame],
     req: SweepRequest,
+    *,
+    on_progress: Callable[[int, int], None] | None = None,
+    max_workers: int | None = None,
 ) -> SweepResult:
     # 1. 先展開所有格點組合並求出所需之全部股票與最大指標 warmup 天數，一次載入共用 MarketFrame
     base = validate_strategy_tree(tree)
@@ -194,18 +199,44 @@ def run_parameter_sweep(
     }
 
     # 2. 逐格點執行模擬並彙整 6 項指標矩陣與最佳格點座標
-    best: SweepBestPoint | None = None
-    for flat_index, (cell_tree, cell_config, _symbols, _warmup) in enumerate(cells):
+    total_cells = len(cells)
+
+    def _evaluate(flat_index: int) -> tuple[int, dict[str, float | None], float | None]:
+        cell_tree, cell_config, _symbols, _warmup = cells[flat_index]
         result = run_simulation(cell_tree, cell_config, market)
         summary = compute_metrics(
             result, market, initial_capital=cell_config.initial_capital
         )
+        values = {key: _metric_value(summary, key) for key in METRIC_KEYS}
+        return flat_index, values, _metric_value(summary, req.metric)
+
+    evaluated: dict[int, tuple[dict[str, float | None], float | None]] = {}
+    if total_cells > 1 and (max_workers is None or max_workers > 1):
+        workers = min(max_workers or (os.cpu_count() or 4), total_cells, 8)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(_evaluate, i) for i in range(total_cells)]
+            completed = 0
+            for future in as_completed(futures):
+                flat_index, values, score = future.result()
+                evaluated[flat_index] = (values, score)
+                completed += 1
+                if on_progress is not None:
+                    on_progress(completed, total_cells)
+    else:
+        for flat_index in range(total_cells):
+            _, values, score = _evaluate(flat_index)
+            evaluated[flat_index] = (values, score)
+            if on_progress is not None:
+                on_progress(flat_index + 1, total_cells)
+
+    best: SweepBestPoint | None = None
+    for flat_index in range(total_cells):
+        values, score = evaluated[flat_index]
         x_index = flat_index // cols
         y_index = flat_index % cols
         for key in METRIC_KEYS:
-            matrices[key][x_index][y_index] = _metric_value(summary, key)
+            matrices[key][x_index][y_index] = values[key]
 
-        score = _metric_value(summary, req.metric)
         if score is not None and (best is None or score > best.value):
             best = SweepBestPoint(
                 x_index=x_index,

@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import csv
 import io
-from typing import Any, Literal
+import math
+import threading
+import uuid
+from collections import OrderedDict
+from typing import Any, Callable, Literal
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -28,9 +32,11 @@ from backend.engine.simulator import MarketFrame, SimulationResult, run_simulati
 from backend.engine.sweep import SweepRequest, SweepResult, run_parameter_sweep
 from backend.storage.db import RunDetailRecord, RunSummaryRecord
 
-from .routes_data import get_ctx
+from .routes_data import AppContext, get_ctx
 
 router = APIRouter(prefix="/api/v1", tags=["backtest"])
+
+MAX_SWEEP_JOBS = 32
 
 
 class StrategyRunSpec(BaseModel):
@@ -95,6 +101,58 @@ class SweepApiRequest(BaseModel):
 class SweepApiResponse(BaseModel):
     alignment_notice: AlignmentNotice
     result: SweepResult
+
+
+class SweepJobStatus(BaseModel):
+    job_id: str
+    status: Literal["running", "done", "error"]
+    completed: int
+    total: int
+    alignment_notice: AlignmentNotice | None = None
+    result: SweepResult | None = None
+    error: str | None = None
+
+
+def _prepare_sweep(
+    payload: SweepApiRequest, ctx: AppContext
+) -> tuple[Any, Callable[[list[str], int], MarketFrame], list[AlignmentNotice]]:
+    offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
+    try:
+        val = validate_strategy_tree(payload.tree)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    captured_notice: list[AlignmentNotice] = []
+    all_macro = set(val.macro_series)
+    for axis in payload.sweep.axes:
+        if axis.target == "ast" and axis.path.endswith("series"):
+            all_macro.update(v for v in axis.values if isinstance(v, str))
+
+    def _loader(symbols: list[str], max_warmup: int) -> MarketFrame:
+        frame, notice = align_market_frame(
+            symbols=symbols,
+            start_date=payload.config.start_date,
+            end_date=payload.config.end_date,
+            warmup_days=max_warmup,
+            inflation_mode=payload.config.inflation_mode,
+            fixed_inflation_rate=payload.config.fixed_inflation_rate,
+            cash_yield_mode=payload.config.cash_yield_mode,
+            cache_mgr=ctx.cache_mgr,
+            offline_only=offline,
+            macro_series=sorted(all_macro),
+        )
+        captured_notice.append(notice)
+        return frame
+
+    return val, _loader, captured_notice
+
+
+def _job_store(request: Request) -> dict[str, Any]:
+    store = getattr(request.app.state, "sweep_jobs", None)
+    if store is None:
+        store = {"lock": threading.Lock(), "jobs": OrderedDict()}
+        request.app.state.sweep_jobs = store
+    return store
 
 
 def _resolve_preset(value: str):
@@ -325,42 +383,97 @@ def run_monte_carlo_endpoint(
 def run_sweep_endpoint(payload: SweepApiRequest, request: Request) -> SweepApiResponse:
     # 網格參數掃描：共用單一最大 warmup MarketFrame，確保所有格點比較區間一致
     ctx = get_ctx(request)
-    offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
-    try:
-        val = validate_strategy_tree(payload.tree)
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    captured_notice: list[AlignmentNotice] = []
-    all_macro = set(val.macro_series)
-    for axis in payload.sweep.axes:
-        if axis.target == "ast" and axis.path.endswith("series"):
-            all_macro.update(v for v in axis.values if isinstance(v, str))
-
-    def _loader(symbols: list[str], max_warmup: int) -> MarketFrame:
-        frame, notice = align_market_frame(
-            symbols=symbols,
-            start_date=payload.config.start_date,
-            end_date=payload.config.end_date,
-            warmup_days=max_warmup,
-            inflation_mode=payload.config.inflation_mode,
-            fixed_inflation_rate=payload.config.fixed_inflation_rate,
-            cash_yield_mode=payload.config.cash_yield_mode,
-            cache_mgr=ctx.cache_mgr,
-            offline_only=offline,
-            macro_series=sorted(all_macro),
-        )
-        captured_notice.append(notice)
-        return frame
+    base, loader, captured_notice = _prepare_sweep(payload, ctx)
 
     try:
-        sweep_res = run_parameter_sweep(val.tree, payload.config, _loader, payload.sweep)
+        sweep_res = run_parameter_sweep(base.tree, payload.config, loader, payload.sweep)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     return SweepApiResponse(alignment_notice=captured_notice[-1], result=sweep_res)
+
+
+@router.post("/backtest/sweep/jobs", response_model=SweepJobStatus)
+def create_sweep_job(payload: SweepApiRequest, request: Request) -> SweepJobStatus:
+    ctx = get_ctx(request)
+    base, loader, captured_notice = _prepare_sweep(payload, ctx)
+
+    preflight_symbols = set(base.symbols)
+    if payload.config.dca.drawdown_boost_symbol:
+        preflight_symbols.add(payload.config.dca.drawdown_boost_symbol)
+    try:
+        loader(sorted(preflight_symbols), base.max_warmup_days)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    total = math.prod(len(axis.values) for axis in payload.sweep.axes)
+    job_id = uuid.uuid4().hex
+    job = SweepJobStatus(
+        job_id=job_id,
+        status="running",
+        completed=0,
+        total=total,
+        alignment_notice=captured_notice[-1] if captured_notice else None,
+    )
+
+    store = _job_store(request)
+    with store["lock"]:
+        jobs: OrderedDict[str, SweepJobStatus] = store["jobs"]
+        if len(jobs) >= MAX_SWEEP_JOBS:
+            for key, existing in list(jobs.items()):
+                if existing.status != "running":
+                    del jobs[key]
+                    break
+            else:
+                jobs.popitem(last=False)
+        jobs[job_id] = job
+        snapshot = job.model_copy(deep=True)
+
+    def _run() -> None:
+        def _on_progress(completed: int, total_cells: int) -> None:
+            with store["lock"]:
+                if job_id in store["jobs"]:
+                    jobs[job_id].completed = completed
+                    jobs[job_id].total = total_cells
+
+        try:
+            result = run_parameter_sweep(
+                base.tree,
+                payload.config,
+                loader,
+                payload.sweep,
+                on_progress=_on_progress,
+            )
+        except Exception as exc:  # noqa: BLE001
+            with store["lock"]:
+                if job_id in store["jobs"]:
+                    jobs[job_id].status = "error"
+                    jobs[job_id].error = str(exc)
+        else:
+            with store["lock"]:
+                if job_id in store["jobs"]:
+                    jobs[job_id].status = "done"
+                    jobs[job_id].result = result
+                    jobs[job_id].completed = jobs[job_id].total
+                    if captured_notice:
+                        jobs[job_id].alignment_notice = captured_notice[-1]
+
+    threading.Thread(target=_run, daemon=True).start()
+    return snapshot
+
+
+@router.get("/backtest/sweep/jobs/{job_id}", response_model=SweepJobStatus)
+def get_sweep_job(job_id: str, request: Request) -> SweepJobStatus:
+    store = _job_store(request)
+    with store["lock"]:
+        job = store["jobs"].get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Sweep job not found")
+        return job.model_copy(deep=True)
 
 
 @router.get("/runs", response_model=list[RunSummaryRecord])
