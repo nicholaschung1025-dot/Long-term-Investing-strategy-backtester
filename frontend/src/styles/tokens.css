@@ -472,16 +472,6 @@ textarea {
   }
 }
 
-.ambient-cursor-aura {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(
-    520px circle at var(--mx, 50%) var(--my, 28%),
-    color-mix(in srgb, var(--accent) 9%, transparent),
-    transparent 68%
-  );
-}
-
 /* ── Run progress hairline ── */
 .run-progress-track {
   position: absolute;
@@ -557,9 +547,5 @@ textarea {
   .run-progress-bar,
   .kpi-refresh-flash {
     animation: none !important;
-  }
-
-  .ambient-cursor-aura {
-    display: none;
   }
 }
