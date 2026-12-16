@@ -42,6 +42,9 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
   const [mcRunning, setMcRunning] = useState(false);
   const [mcError, setMcError] = useState<string | null>(null);
   const [mcResult, setMcResult] = useState<MonteCarloResult | null>(null);
+  const [mcProgress, setMcProgress] = useState<{ completed: number; total: number } | null>(null);
+  const mcJobIdRef = useRef<string | null>(null);
+  const sweepJobIdRef = useRef<string | null>(null);
 
   // Sweep state
   const [metric, setMetric] = useState<SweepMetric>("sharpe_ratio");
@@ -72,8 +75,9 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
   const runMc = async () => {
     setMcRunning(true);
     setMcError(null);
+    setMcProgress(null);
     try {
-      const res = await api.runMonteCarlo({
+      let job = await api.startMonteCarloJob({
         tree,
         config,
         monte_carlo: {
@@ -84,11 +88,34 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
         },
         offline_only: offlineOnly,
       });
-      setMcResult(res.result);
+      mcJobIdRef.current = job.job_id;
+      while (job.status === "running" && !cancelledRef.current) {
+        setMcProgress({ completed: job.completed, total: job.total });
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        if (cancelledRef.current) break;
+        job = await api.getMonteCarloJob(job.job_id);
+      }
+      if (job.status === "cancelled") {
+        if (!cancelledRef.current) setMcProgress({ completed: job.completed, total: job.total });
+      } else if (!cancelledRef.current) {
+        if (job.status === "error") {
+          throw new Error(job.error || "Monte Carlo failed");
+        }
+        if (job.status === "done" && job.result) {
+          setMcProgress({ completed: job.completed, total: job.total });
+          setMcResult(job.result);
+        }
+      }
     } catch (e) {
-      setMcError(e instanceof Error ? e.message : "Monte Carlo failed");
+      if (!cancelledRef.current) {
+        setMcError(e instanceof Error ? e.message : "Monte Carlo failed");
+      }
     } finally {
-      setMcRunning(false);
+      mcJobIdRef.current = null;
+      if (!cancelledRef.current) {
+        setMcRunning(false);
+        setMcProgress(null);
+      }
     }
   };
 
@@ -129,6 +156,7 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
         sweep: { axes, metric },
         offline_only: offlineOnly,
       });
+      sweepJobIdRef.current = job.job_id;
       while (job.status === "running" && !cancelledRef.current) {
         setSweepProgress({ completed: job.completed, total: job.total });
         await new Promise((resolve) => setTimeout(resolve, 250));
@@ -150,11 +178,22 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
         setSweepError(e instanceof Error ? e.message : "Parameter sweep failed");
       }
     } finally {
+      sweepJobIdRef.current = null;
       if (!cancelledRef.current) {
         setSweepRunning(false);
         setSweepProgress(null);
       }
     }
+  };
+
+  const handleCancelMc = () => {
+    const jobId = mcJobIdRef.current;
+    if (jobId) void api.cancelMonteCarloJob(jobId).catch(() => undefined);
+  };
+
+  const handleCancelSweep = () => {
+    const jobId = sweepJobIdRef.current;
+    if (jobId) void api.cancelSweepJob(jobId).catch(() => undefined);
   };
 
   const survPct = mcResult ? Math.round(mcResult.fire_survival_rate) : null;
@@ -274,6 +313,8 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
             active={mcRunning}
             title="Running Monte Carlo"
             steps={["Aligning historical return blocks", "Sampling bootstrap paths", "Computing percentile envelopes & success rate"]}
+            progress={mcProgress}
+            onCancel={handleCancelMc}
           />
 
           {mcResult && (
@@ -516,6 +557,7 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
             title="Running Parameter Sweep"
             steps={["Validating parameter grid & warmup", "Simulating parameter combinations", "Aggregating metric heatmap & best combo"]}
             progress={sweepProgress}
+            onCancel={handleCancelSweep}
           />
 
           {sweepResult && <SweepHeatmap result={sweepResult} metric={sweepMetricRendered} theme={theme} />}

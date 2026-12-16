@@ -36,6 +36,8 @@ interface WorkbenchPageProps {
   onSaveStrategy: () => void;
   isSaving: boolean;
   availableSymbols?: string[];
+  provenanceDrift?: string[];
+  snapshotFingerprint?: string | null;
 }
 
 type ResultSubTab = "equity" | "allocation" | "rolling" | "ledger";
@@ -60,6 +62,8 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   onSaveStrategy,
   isSaving,
   availableSymbols = [],
+  provenanceDrift,
+  snapshotFingerprint = null,
 }) => {
   const [subTab, setSubTab] = useState<ResultSubTab>("equity");
   const [inflationAdjusted, setInflationAdjusted] = useState(false);
@@ -319,6 +323,26 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
               simulation={primary.simulation}
               inflationAdjusted={inflationAdjusted}
             />
+
+            {provenanceDrift && provenanceDrift.length > 0 && (
+              <div
+                role="alert"
+                style={{
+                  margin: "10px 14px 0",
+                  padding: "10px 14px",
+                  borderRadius: 8,
+                  border: "1px solid var(--warning)",
+                  background: "color-mix(in srgb, var(--warning) 10%, var(--bg-surface-elevated))",
+                  color: "var(--text-primary)",
+                  fontSize: 12.5,
+                }}
+              >
+                <b style={{ color: "var(--warning)" }}>Data provenance drift</b> — cached market data has changed
+                since snapshot #{snapshotFingerprint?.slice(0, 8) ?? "unknown"}; re-run the backtest for results that
+                match current data.
+                <div style={{ marginTop: 2 }}>{provenanceDrift.join(" · ")}</div>
+              </div>
+            )}
 
             {diagnostics && diagnostics.blocked_entries > 0 && (
               <div

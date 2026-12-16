@@ -63,6 +63,8 @@ export const App: React.FC = () => {
   const [isSaving, setIsSaving] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [runResult, setRunResult] = useState<BacktestRunResponse | null>(null);
+  const [provenanceDrift, setProvenanceDrift] = useState<string[]>([]);
+  const [snapshotFingerprint, setSnapshotFingerprint] = useState<string | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -89,6 +91,9 @@ export const App: React.FC = () => {
     async (override?: { name?: string; tree?: StrategyNode; config?: BacktestConfig }) => {
       setIsRunning(true);
       setStatusError(null);
+      // Fresh run: any previous snapshot provenance drift no longer applies.
+      setProvenanceDrift([]);
+      setSnapshotFingerprint(null);
       try {
         const activeName = override?.name ?? strategyName;
         const activeTree = override?.tree ?? tree;
@@ -221,6 +226,8 @@ export const App: React.FC = () => {
             onSaveStrategy={() => void handleSaveStrategy()}
             isSaving={isSaving}
             availableSymbols={tickers.filter((t) => t.source !== "fred").map((t) => t.symbol)}
+            provenanceDrift={provenanceDrift}
+            snapshotFingerprint={snapshotFingerprint}
           />
         )}
 
@@ -274,6 +281,28 @@ export const App: React.FC = () => {
                 }
                 setStatusError(null);
                 setRunResult(unwrapped);
+                // Compare snapshot data provenance against the current cache.
+                const notice = unwrapped.alignment_notice;
+                setSnapshotFingerprint(notice.data_fingerprint ?? null);
+                const drift: string[] = [];
+                if (notice.symbol_provenance) {
+                  const snapTime = Date.parse(loaded.created_at);
+                  for (const [sym, prov] of Object.entries(notice.symbol_provenance)) {
+                    const meta = tickers.find((t) => t.symbol === sym);
+                    if (!meta) continue;
+                    const m = prov.match(/(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})/);
+                    const spanOutOfBounds = Boolean(m && (m[1] < meta.first_date || m[2] > meta.last_date));
+                    const cacheUpdatedAfter =
+                      Number.isFinite(snapTime) &&
+                      Date.parse(meta.last_fetched_at) > snapTime;
+                    if (spanOutOfBounds || cacheUpdatedAfter) {
+                      drift.push(
+                        `${sym}: snapshot ${m ? `${m[1]}..${m[2]}` : "saved"}, cache ${meta.first_date}..${meta.last_date} (updated ${meta.last_fetched_at.slice(0, 10)})`,
+                      );
+                    }
+                  }
+                }
+                setProvenanceDrift(drift);
                 setStrategyName(loaded.title || unwrapped.strategies[0].name);
                 setActiveTab("workbench");
               } catch (e) {
