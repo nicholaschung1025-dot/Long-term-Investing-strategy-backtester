@@ -1,11 +1,6 @@
 import React from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  Activity,
-  Database,
-  GitCompareArrows,
-  Layers,
-  Loader2,
   Moon,
   Play,
   SlidersHorizontal,
@@ -14,6 +9,8 @@ import {
 } from "lucide-react";
 import type { AlignmentNotice, MainTab, StrategyPreset, ThemeMode } from "../api/types";
 import { AmbientBackdrop } from "./AmbientBackdrop";
+import { FloatingDock } from "./FloatingDock";
+import { StatefulButton } from "./StatefulButton";
 
 interface AppShellProps {
   activeTab: MainTab;
@@ -35,13 +32,6 @@ interface AppShellProps {
   statusError: string | null;
   children: React.ReactNode;
 }
-
-const TABS: { id: MainTab; label: string; icon: React.ComponentType<{ size?: number }> }[] = [
-  { id: "workbench", label: "Workbench", icon: Layers },
-  { id: "compare", label: "Compare", icon: GitCompareArrows },
-  { id: "stress", label: "Stress Test", icon: Activity },
-  { id: "library", label: "Library & Data", icon: Database },
-];
 
 export const AppShell: React.FC<AppShellProps> = ({
   activeTab,
@@ -85,7 +75,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         <div style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
             <SlidersHorizontal size={16} color="var(--accent)" />
-            <span className="serif-title" style={{ fontSize: 18, fontWeight: 600 }}>
+            <span className="serif-title shiny-text" style={{ fontSize: 18, fontWeight: 600 }}>
               FOLIO
             </span>
             <span
@@ -103,52 +93,6 @@ export const AppShell: React.FC<AppShellProps> = ({
             </span>
           </div>
 
-          <nav style={{ display: "flex", alignItems: "center", height: 52, gap: 2, flexShrink: 0 }}>
-            {TABS.map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => onTabChange(tab.id)}
-                  style={{
-                    position: "relative",
-                    height: "100%",
-                    border: "none",
-                    background: "transparent",
-                    padding: "0 9px",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 5,
-                    fontSize: 12.5,
-                    fontWeight: active ? 600 : 500,
-                    color: active ? "var(--text-primary)" : "var(--text-muted)",
-                    cursor: "pointer",
-                    whiteSpace: "nowrap",
-                    flexShrink: 0,
-                  }}
-                >
-                  <Icon size={13} />
-                  <span>{tab.label}</span>
-                  {active && (
-                    <motion.div
-                      layoutId="nav-underline"
-                      transition={{ type: "spring", stiffness: 380, damping: 32 }}
-                      style={{
-                        position: "absolute",
-                        left: 6,
-                        right: 6,
-                        bottom: 0,
-                        height: 2,
-                        background: "var(--accent)",
-                      }}
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
         </div>
 
         {/* Right: Preset Selector, Dates, Theme, Run CTA */}
@@ -212,16 +156,19 @@ export const AppShell: React.FC<AppShellProps> = ({
             {theme === "light" ? <Moon size={14} /> : <Sun size={14} />}
           </button>
 
-          <button
-            type="button"
+          <StatefulButton
             className="btn btn-primary"
             onClick={onRunBacktest}
             disabled={isRunning}
             style={{ minWidth: 112 }}
+            isLoading={isRunning}
+            hasError={Boolean(statusError)}
+            doneLabel="Done"
+            loadingLabel="Running"
+            icon={<Play size={13} />}
           >
-            {isRunning ? <Loader2 size={14} className="spin" /> : <Play size={14} />}
-            <span>{isRunning ? "Running..." : "Run Backtest"}</span>
-          </button>
+            Run
+          </StatefulButton>
         </div>
 
         <AnimatePresence>
@@ -241,7 +188,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         </AnimatePresence>
       </header>
 
-      <main style={{ flex: 1, minHeight: 0 }}>{children}</main>
+      <main style={{ flex: 1, minHeight: 0, paddingBottom: 80 }}>{children}</main>
 
       <footer
         className="frosted no-print"
@@ -295,6 +242,8 @@ export const AppShell: React.FC<AppShellProps> = ({
           Long-Only · Dual-Ledger Exact · USD
         </div>
       </footer>
+
+      <FloatingDock activeTab={activeTab} onTabChange={onTabChange} />
     </div>
   );
 };

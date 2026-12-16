@@ -12,6 +12,7 @@ import { ConfigPanel } from "../components/ConfigPanel";
 import { KpiRibbon } from "../components/KpiRibbon";
 import { LedgerTable } from "../components/LedgerTable";
 import { RollingCrisisView } from "../components/RollingCrisisView";
+import { StatefulButton } from "../components/StatefulButton";
 import { StrategyTreeEditor } from "../components/StrategyTreeEditor";
 import { AllocationChart } from "../components/charts/AllocationChart";
 import { EquityDrawdownChart } from "../components/charts/EquityDrawdownChart";
@@ -159,9 +160,17 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
             onChange={(e) => onStrategyNameChange(e.target.value)}
             aria-label="Strategy Name"
           />
-          <button type="button" className="btn btn-sm" onClick={onSaveStrategy} disabled={isSaving}>
-            <Save size={12} /> {isSaving ? "Saving..." : "Save"}
-          </button>
+          <StatefulButton
+            className="btn btn-sm"
+            onClick={onSaveStrategy}
+            disabled={isSaving}
+            isLoading={isSaving}
+            doneLabel="Saved"
+            loadingLabel="Saving"
+            icon={<Save size={13} />}
+          >
+            Save
+          </StatefulButton>
         </div>
 
         {/* Benchmarks toggles */}
