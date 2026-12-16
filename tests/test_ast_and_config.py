@@ -84,6 +84,12 @@ def test_gem_preset_warmup_covers_cum_return_window():
     assert validate_strategy_tree(gem.tree).max_warmup_days >= 252
 
 
+def test_spy_200ma_inverse_preset_contains_spy_and_sh():
+    preset = next(p for p in get_builtin_presets() if p.id == "spy-200ma-inverse")
+    result = validate_strategy_tree(preset.tree)
+    assert {"SPY", "SH"} <= set(result.symbols)
+
+
 def test_backtest_config_defaults():
     config = BacktestConfig(start_date="2020-01-01", end_date="2024-12-31")
 

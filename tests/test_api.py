@@ -78,10 +78,10 @@ def test_health_presets_and_validate_ast(tmp_path: Path) -> None:
     health = client.get("/api/v1/health")
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
-    assert health.json()["presets_count"] == 6
+    assert health.json()["presets_count"] == 7
 
     presets = client.get("/api/v1/strategies/presets").json()
-    assert len(presets) == 6
+    assert len(presets) == 7
 
     val = client.post("/api/v1/strategies/validate", json={"tree": presets[2]["tree"]})
     assert val.status_code == 200

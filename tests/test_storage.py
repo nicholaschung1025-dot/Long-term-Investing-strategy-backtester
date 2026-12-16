@@ -20,7 +20,7 @@ def test_preset_seeding_is_idempotent_and_protected(tmp_path: Path) -> None:
 
     strategies = db.list_strategies()
     presets = [s for s in strategies if s.is_preset]
-    assert len(presets) == 6
+    assert len(presets) == 7
 
     with pytest.raises(ValueError, match="Built-in presets"):
         db.delete_strategy(presets[0].id)

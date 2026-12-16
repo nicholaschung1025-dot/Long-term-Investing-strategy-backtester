@@ -58,7 +58,7 @@ def test_presets_validate_and_strategy_comparison_crud(tmp_path: Path) -> None:
 
     presets = client.get("/api/v1/strategies/presets")
     assert presets.status_code == 200
-    assert len(presets.json()) == 6
+    assert len(presets.json()) == 7
 
     valid = client.post(
         "/api/v1/strategies/validate",

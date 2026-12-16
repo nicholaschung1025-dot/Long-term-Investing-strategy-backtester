@@ -464,6 +464,29 @@ def get_builtin_presets() -> list[StrategyPreset]:
                 ),
             ),
         ),
+        StrategyPreset(
+            id="spy-200ma-inverse",
+            name="SPY 200MA Long / Inverse (SH)",
+            description="Hold SPY while price is above its 200-day SMA, else rotate into SH (-1x S&P 500 inverse ETF).",
+            tags=["trend", "timing", "inverse"],
+            tree=IfElseNode(
+                conditions=[
+                    Condition(
+                        left=IndicatorOperand(symbol="SPY", indicator="price"),
+                        operator=">",
+                        right=IndicatorOperand(
+                            symbol="SPY", indicator="sma", window=200
+                        ),
+                    )
+                ],
+                then_branch=AssetNode(symbol="SPY"),
+                else_branch=AssetNode(symbol="SH"),
+            ),
+            default_config=_config(
+                "2007-01-01",
+                rebalance=RebalanceConfig(signal_eval_frequency="monthly"),
+            ),
+        ),
     ]
     for preset in presets:
         preset.tree = validate_strategy_tree(preset.tree).tree

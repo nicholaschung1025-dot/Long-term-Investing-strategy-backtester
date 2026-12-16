@@ -259,6 +259,24 @@ const MARKET_PROXY_OPTIONS: { symbol: string; label: string }[] = [
   { symbol: "^IRX", label: "^IRX — 13W T-Bill Index" },
 ];
 
+const ASSET_SYMBOL_SUGGESTIONS: { symbol: string; label: string }[] = [
+  { symbol: "SPY", label: "SPY — S&P 500" },
+  { symbol: "QQQ", label: "QQQ — Nasdaq 100" },
+  { symbol: "VTI", label: "VTI — Total US Market" },
+  { symbol: "TLT", label: "TLT — 20Y+ Treasury" },
+  { symbol: "IEF", label: "IEF — 7-10Y Treasury" },
+  { symbol: "SHY", label: "SHY — 1-3Y Treasury" },
+  { symbol: "BND", label: "BND — Total Bond Market" },
+  { symbol: "GLD", label: "GLD — Gold" },
+  { symbol: "CASH", label: "CASH — Risk-Free Cash" },
+  { symbol: "SH", label: "SH — -1x S&P 500 Inverse" },
+  { symbol: "PSQ", label: "PSQ — -1x Nasdaq 100 Inverse" },
+  { symbol: "RWM", label: "RWM — -1x Russell 2000 Inverse" },
+  { symbol: "DOG", label: "DOG — -1x Dow 30 Inverse" },
+  { symbol: "TBF", label: "TBF — -1x 20Y+ Treasury Inverse" },
+  { symbol: "SDS", label: "SDS — -2x S&P 500 UltraShort" },
+];
+
 const OperandEditor: React.FC<{
   operand: Operand;
   onChange: (next: Operand) => void;
@@ -622,6 +640,7 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
               value={node.symbol}
               onChange={(e) => onChange({ ...node, symbol: e.target.value.toUpperCase() })}
               placeholder="TICKER"
+              list="folio-asset-symbol-options"
             />
           )}
 
@@ -1048,6 +1067,16 @@ export const StrategyTreeEditor: React.FC<StrategyTreeEditorProps> = ({
 }) => {
   const strategySymbols = React.useMemo(() => collectTreeAssetSymbols(tree), [tree]);
   const warmupDays = React.useMemo(() => estimateTreeWarmupDays(tree), [tree]);
+  const suggestionSymbols = React.useMemo(() => {
+    const known = new Set(ASSET_SYMBOL_SUGGESTIONS.map((o) => o.symbol));
+    return Array.from(
+      new Set(
+        availableSymbols
+          .map((s) => s.trim().toUpperCase())
+          .filter((s) => s && !known.has(s)),
+      ),
+    );
+  }, [availableSymbols]);
   const [mode, setMode] = useState<"visual" | "json">("visual");
   const [jsonText, setJsonText] = useState<string>(() => JSON.stringify(tree, null, 2));
   const [jsonErr, setJsonErr] = useState<string | null>(null);
@@ -1100,6 +1129,14 @@ export const StrategyTreeEditor: React.FC<StrategyTreeEditorProps> = ({
 
   return (
     <div style={{ padding: "12px 14px", borderBottom: "1px solid var(--hairline)" }}>
+      <datalist id="folio-asset-symbol-options">
+        {ASSET_SYMBOL_SUGGESTIONS.map((o) => (
+          <option key={o.symbol} value={o.symbol} label={o.label} />
+        ))}
+        {suggestionSymbols.map((sym) => (
+          <option key={sym} value={sym} />
+        ))}
+      </datalist>
       <div
         style={{
           display: "flex",
