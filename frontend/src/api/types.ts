@@ -38,7 +38,7 @@ export type MacroSeriesId =
   | "FEDFUNDS"
   | "UNRATE";
 
-export type CompareOperator = ">" | ">=" | "<" | "<=" | "crosses_above" | "crosses_below";
+export type CompareOperator = ">" | ">=" | "<" | "<=";
 export type Combinator = "AND" | "OR";
 
 export type Operand =

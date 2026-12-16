@@ -822,8 +822,6 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
                 <option value=">=">&gt;=</option>
                 <option value="<">&lt;</option>
                 <option value="<=">&lt;=</option>
-                <option value="crosses_above">↗ Crosses Above</option>
-                <option value="crosses_below">↘ Crosses Below</option>
               </select>
               <OperandEditor
                 operand={cond.right}

@@ -123,7 +123,7 @@ Operand = Annotated[
 
 class Condition(_Node):
     left: Operand
-    operator: Literal[">", ">=", "<", "<=", "crosses_above", "crosses_below"]
+    operator: Literal[">", ">=", "<", "<="]
     right: Operand
 
 
