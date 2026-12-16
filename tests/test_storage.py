@@ -96,3 +96,34 @@ def test_run_snapshots_gzip_blob_and_cache_meta_roundtrip(tmp_path: Path) -> Non
     db.upsert_cache_meta(meta)
     assert db.get_cache_meta("spy") == meta
     assert len(db.list_cache_meta()) == 1
+
+    # Snapshot retention pruning keeps only max_snapshots newest rows and deletes stale blobs
+    r1 = db.save_run(
+        run_type="single",
+        title="Run 1",
+        request_dict={},
+        summary_dict={},
+        full_result_dict={"idx": 1},
+        max_snapshots=2,
+    )
+    r2 = db.save_run(
+        run_type="single",
+        title="Run 2",
+        request_dict={},
+        summary_dict={},
+        full_result_dict={"idx": 2},
+        max_snapshots=2,
+    )
+    r3 = db.save_run(
+        run_type="single",
+        title="Run 3",
+        request_dict={},
+        summary_dict={},
+        full_result_dict={"idx": 3},
+        max_snapshots=2,
+    )
+    remaining_ids = {r.id for r in db.list_runs()}
+    assert remaining_ids == {r2.id, r3.id}
+    assert not (runs_dir / f"{r1.id}.json.gz").exists()
+    assert (runs_dir / f"{r2.id}.json.gz").exists()
+    assert (runs_dir / f"{r3.id}.json.gz").exists()

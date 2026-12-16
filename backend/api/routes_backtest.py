@@ -26,7 +26,7 @@ from backend.engine.metrics import MetricsSummary, compute_metrics
 from backend.engine.montecarlo import MonteCarloRequest, MonteCarloResult, run_monte_carlo
 from backend.engine.simulator import MarketFrame, SimulationResult, run_simulation
 from backend.engine.sweep import SweepRequest, SweepResult, run_parameter_sweep
-from backend.storage.db import RunSummaryRecord
+from backend.storage.db import RunDetailRecord, RunSummaryRecord
 
 from .routes_data import get_ctx
 
@@ -131,6 +131,7 @@ def _build_single_result(
 
 @router.post("/backtest/run", response_model=BacktestRunResponse)
 def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunResponse:
+    # 1. 解析策略清單、基準標的（benchmark）與共用 BacktestConfig
     ctx = get_ctx(request)
     offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
 
@@ -160,7 +161,9 @@ def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunRe
     if shared_config is None:
         raise HTTPException(status_code=422, detail="Backtest config is required")
 
+    # 2. 收集所有需要預先對齊的股票與現金/Drawdown 參考標的，取最大 warmup 期
     all_symbols: set[str] = set()
+    all_macro: set[str] = set()
     max_warmup = 0
 
     validated_strategies: list[tuple[str, StrategyNode, BacktestConfig]] = []
@@ -170,6 +173,7 @@ def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunRe
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         all_symbols.update(val.symbols)
+        all_macro.update(val.macro_series)
         max_warmup = max(max_warmup, val.max_warmup_days)
         cfg = (
             shared_config.model_copy(update={"rebalance": spec.rebalance_override})
@@ -187,6 +191,7 @@ def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunRe
             preset = _resolve_preset(b.value)
             val = validate_strategy_tree(preset.tree)
             all_symbols.update(val.symbols)
+            all_macro.update(val.macro_series)
             max_warmup = max(max_warmup, val.max_warmup_days)
             # Preset benchmark preserves its own rebalance frequency while sharing cashflows/dates/costs
             b_cfg = shared_config.model_copy(
@@ -199,6 +204,7 @@ def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunRe
             all_symbols.update(val.symbols)
             validated_benchmarks.append((b.label or sym, val.tree, shared_config))
 
+    # 3. 統一對齊所有策略與基準的交易日曆與總經序列（CPI / T-bill），確保公平比較
     try:
         market, notice = align_market_frame(
             symbols=sorted(all_symbols),
@@ -210,12 +216,14 @@ def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunRe
             cash_yield_mode=shared_config.cash_yield_mode,
             cache_mgr=ctx.cache_mgr,
             offline_only=offline,
+            macro_series=sorted(all_macro),
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    # 4. 執行基準與策略模擬、計算績效／滾動／危機分析，必要時壓縮寫入 SQLite 快照
     bench_sims: list[tuple[str, SimulationResult, BacktestConfig]] = [
         (name, run_simulation(tree, cfg, market), cfg)
         for name, tree, cfg in validated_benchmarks
@@ -278,6 +286,7 @@ def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunRe
 def run_monte_carlo_endpoint(
     payload: MonteCarloApiRequest, request: Request
 ) -> MonteCarloApiResponse:
+    # 先執行歷史回測取得真實日報酬與總經對齊序列，再做 Paired Block Bootstrap
     ctx = get_ctx(request)
     offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
     try:
@@ -300,6 +309,7 @@ def run_monte_carlo_endpoint(
             cash_yield_mode=payload.config.cash_yield_mode,
             cache_mgr=ctx.cache_mgr,
             offline_only=offline,
+            macro_series=val.macro_series,
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -313,6 +323,7 @@ def run_monte_carlo_endpoint(
 
 @router.post("/backtest/sweep", response_model=SweepApiResponse)
 def run_sweep_endpoint(payload: SweepApiRequest, request: Request) -> SweepApiResponse:
+    # 網格參數掃描：共用單一最大 warmup MarketFrame，確保所有格點比較區間一致
     ctx = get_ctx(request)
     offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
     try:
@@ -321,6 +332,10 @@ def run_sweep_endpoint(payload: SweepApiRequest, request: Request) -> SweepApiRe
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     captured_notice: list[AlignmentNotice] = []
+    all_macro = set(val.macro_series)
+    for axis in payload.sweep.axes:
+        if axis.target == "ast" and axis.path.endswith("series"):
+            all_macro.update(v for v in axis.values if isinstance(v, str))
 
     def _loader(symbols: list[str], max_warmup: int) -> MarketFrame:
         frame, notice = align_market_frame(
@@ -333,6 +348,7 @@ def run_sweep_endpoint(payload: SweepApiRequest, request: Request) -> SweepApiRe
             cash_yield_mode=payload.config.cash_yield_mode,
             cache_mgr=ctx.cache_mgr,
             offline_only=offline,
+            macro_series=sorted(all_macro),
         )
         captured_notice.append(notice)
         return frame
@@ -352,12 +368,12 @@ def list_runs(request: Request, limit: int = Query(default=50, ge=1, le=200)) ->
     return get_ctx(request).db.list_runs(limit=limit)
 
 
-@router.get("/runs/{run_id}")
-def get_run(run_id: str, request: Request) -> dict[str, Any]:
+@router.get("/runs/{run_id}", response_model=RunDetailRecord)
+def get_run(run_id: str, request: Request) -> RunDetailRecord:
     run = get_ctx(request).db.get_run(run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="Run snapshot not found")
-    return run
+    return RunDetailRecord(**run)
 
 
 @router.delete("/runs/{run_id}")
@@ -373,6 +389,7 @@ def export_run(
     request: Request,
     format: Literal["csv", "json"] = Query(default="csv"),
 ):
+    # JSON 直接匯出完整快照（含 request/summary/result）；CSV 匯出主策略的交易分類帳 ledger
     run = get_ctx(request).db.get_run(run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="Run snapshot not found")

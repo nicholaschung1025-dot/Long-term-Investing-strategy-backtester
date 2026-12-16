@@ -43,6 +43,11 @@ class MetricsSummary(BaseModel):
     best_year: tuple[int, float] | None
     worst_year: tuple[int, float] | None
     positive_months_pct: float
+    daily_pnl_variance: float = 0.0
+    daily_pnl_std: float = 0.0
+    daily_return_variance: float = 0.0
+    cvar_95: float = 0.0
+    return_skewness: float | None = None
     active_until: str | None
     depleted_date: str | None
 
@@ -156,6 +161,11 @@ def compute_metrics(
             best_year=None,
             worst_year=None,
             positive_months_pct=0.0,
+            daily_pnl_variance=0.0,
+            daily_pnl_std=0.0,
+            daily_return_variance=0.0,
+            cvar_95=0.0,
+            return_skewness=None,
             active_until=result.active_until,
             depleted_date=result.depleted_date,
         )
@@ -186,6 +196,7 @@ def compute_metrics(
     if len(act_cpi) > 1:
         prev_cpi = np.where(act_cpi[:-1] > 0.0, act_cpi[:-1], 1.0)
         cpi_factors[1:] = np.where(act_cpi[1:] > 0.0, act_cpi[1:] / prev_cpi, 1.0)
+    # 計算時間加權報酬（TWR）：依 CPI 平減得到實質日報酬，並推算總報酬與年化 CAGR
     act_twr_real = (1.0 + act_twr) / cpi_factors - 1.0
 
     twr_total_nom = float(np.prod(1.0 + act_twr) - 1.0) if len(act_twr) else 0.0
@@ -241,13 +252,41 @@ def compute_metrics(
         float((monthly_returns > 0.0).mean() * 100.0) if not monthly_returns.empty else 0.0
     )
 
-    # XIRR (Nominal & Real)
     # Infer initial_capital if omitted by caller: total_contributed - sum(positive external_cashflows)
     inferred_init = (
         initial_capital
         if initial_capital > 0.0
         else max(0.0, result.total_contributed - sum(max(0.0, cf) for cf in result.external_cashflows))
     )
+
+    # Dollar P/L variance over active window excluding external DCA/withdrawal cashflows
+    daily_pnl = np.empty(last_active - first_active + 1, dtype=float)
+    for offset, idx in enumerate(range(first_active, last_active + 1)):
+        prev_nav = inferred_init if idx == 0 else result.nav_nominal[idx - 1]
+        daily_pnl[offset] = result.nav_nominal[idx] - prev_nav - result.external_cashflows[idx]
+    daily_pnl_var = float(np.var(daily_pnl, ddof=1)) if len(daily_pnl) >= 2 else 0.0
+    daily_pnl_std = math.sqrt(max(daily_pnl_var, 0.0))
+
+    # Return-space variance, 95% Historical CVaR (Expected Shortfall), and unbiased skewness
+    n_ret = len(act_twr)
+    daily_ret_var = float(np.var(act_twr, ddof=1)) if n_ret >= 2 else 0.0
+    if n_ret >= 1:
+        sorted_twr = np.sort(act_twr)
+        tail_k = max(1, int(math.floor(n_ret * 0.05)))
+        cvar_95 = float(np.mean(sorted_twr[:tail_k]))
+    else:
+        cvar_95 = 0.0
+    return_skew: float | None = None
+    if n_ret >= 3:
+        ret_std = float(np.std(act_twr, ddof=1))
+        if ret_std > 1e-12:
+            return_skew = float(
+                (n_ret / ((n_ret - 1) * (n_ret - 2)))
+                * np.sum(np.power((act_twr - float(np.mean(act_twr))) / ret_std, 3))
+            )
+
+    # XIRR (Nominal & Real)
+    # 計算金額加權報酬（XIRR）：由投資人視角列出所有外部流入（負號）與流出／期末淨值（正號）
     cf_nom: list[tuple[pd.Timestamp, float]] = []
     cf_real: list[tuple[pd.Timestamp, float]] = []
     cpi0 = float(cpi_slice[0]) if cpi_slice[0] > 0.0 else 1.0
@@ -302,6 +341,11 @@ def compute_metrics(
         best_year=best_year,
         worst_year=worst_year,
         positive_months_pct=pos_months_pct,
+        daily_pnl_variance=daily_pnl_var,
+        daily_pnl_std=daily_pnl_std,
+        daily_return_variance=daily_ret_var,
+        cvar_95=cvar_95,
+        return_skewness=return_skew,
         active_until=result.active_until,
         depleted_date=result.depleted_date,
     )

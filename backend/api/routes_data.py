@@ -13,6 +13,7 @@ from backend.storage.db import Database
 
 @dataclass
 class AppContext:
+    # 全域共享執行上下文，注入 DB、Parquet 快取管理器與離線開關
     db: Database
     cache_mgr: ParquetCacheManager
     offline_only: bool = False
@@ -54,6 +55,7 @@ def get_ticker_meta(symbol: str, request: Request) -> CacheMeta:
 
 @router.post("/refresh", response_model=RefreshResponse)
 def refresh_data(payload: RefreshRequest, request: Request) -> RefreshResponse:
+    # 逐檔更新快取；手動匯入的 CSV 標的會被鎖定並跳過自動覆寫
     ctx = get_ctx(request)
     refreshed: list[str] = []
     skipped_csv: list[str] = []
@@ -90,6 +92,7 @@ async def import_csv(
     symbol: str = Form(...),
     file: UploadFile = File(...),
 ) -> CacheMeta:
+    # 上傳使用者自訂 CSV 並鎖定該 symbol（source="csv"），直到執行 reset_csv_override 才解除
     ctx = get_ctx(request)
     content = await file.read()
     try:

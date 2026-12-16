@@ -65,7 +65,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   return (
     <div style={{ display: "flex", flexDirection: "column", minHeight: "100vh" }}>
       <header
-        className="frosted"
+        className="frosted no-print"
         style={{
           position: "sticky",
           top: 0,
@@ -226,7 +226,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       <main style={{ flex: 1, minHeight: 0 }}>{children}</main>
 
       <footer
-        className="frosted"
+        className="frosted no-print"
         style={{
           height: 36,
           borderTop: "1px solid var(--hairline)",
@@ -267,7 +267,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             </span>
           ) : alignmentNotice ? (
             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {alignmentNotice.message} ({alignmentNotice.effective_start} to {alignmentNotice.effective_end})
+              {alignmentNotice.message} ({alignmentNotice.effective_start_date} to {alignmentNotice.effective_end_date})
             </span>
           ) : (
             <span>Ready to simulate 10–30+ year horizons</span>

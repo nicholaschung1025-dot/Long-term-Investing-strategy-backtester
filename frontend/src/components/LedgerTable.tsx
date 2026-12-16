@@ -25,7 +25,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({ ledger, runId, fullRun
     const q = symbolQuery.trim().toUpperCase();
     return ledger.filter((row) => {
       if (typeFilter !== "ALL" && row.event_type !== typeFilter) return false;
-      if (q && !row.symbol.toUpperCase().includes(q) && !row.note.toUpperCase().includes(q)) return false;
+      if (q && !row.symbol.toUpperCase().includes(q) && !row.notes.toUpperCase().includes(q)) return false;
       return true;
     });
   }, [ledger, typeFilter, symbolQuery]);
@@ -42,10 +42,10 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({ ledger, runId, fullRun
       format === "json"
         ? JSON.stringify(fullRun ?? ledger, null, 2)
         : [
-            "date,event_type,symbol,shares_delta,price,cash_delta,fee,slippage,tax,note",
+            "date,event_type,symbol,shares_delta,price,gross_amount,tax,fee_slippage,net_cash_impact,notes",
             ...ledger.map(
               (r) =>
-                `${r.date},${r.event_type},${r.symbol},${r.shares_delta},${r.price},${r.cash_delta},${r.fee},${r.slippage},${r.tax},"${r.note.replace(/"/g, '""')}"`,
+                `${r.date},${r.event_type},${r.symbol},${r.shares_delta},${r.price},${r.gross_amount},${r.tax},${r.fee_slippage},${r.net_cash_impact},"${r.notes.replace(/"/g, '""')}"`,
             ),
           ].join("\n");
     const blob = new Blob([content], { type: format === "json" ? "application/json" : "text/csv" });
@@ -147,15 +147,15 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({ ledger, runId, fullRun
                   style={{
                     padding: "6px 8px",
                     textAlign: "right",
-                    color: row.cash_delta >= 0 ? "var(--positive)" : "var(--negative)",
+                    color: row.net_cash_impact >= 0 ? "var(--positive)" : "var(--negative)",
                   }}
                 >
-                  {fmtCurrency(row.cash_delta)}
+                  {fmtCurrency(row.net_cash_impact)}
                 </td>
                 <td className="mono-num" style={{ padding: "6px 8px", textAlign: "right", color: "var(--text-muted)" }}>
-                  {fmtCurrency(row.fee + row.slippage + row.tax)}
+                  {fmtCurrency(row.fee_slippage + row.tax)}
                 </td>
-                <td style={{ padding: "6px 8px", color: "var(--text-muted)", maxWidth: 260 }}>{row.note}</td>
+                <td style={{ padding: "6px 8px", color: "var(--text-muted)", maxWidth: 260 }}>{row.notes}</td>
               </tr>
             ))}
           </tbody>

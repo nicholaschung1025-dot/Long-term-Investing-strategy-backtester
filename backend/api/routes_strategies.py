@@ -61,6 +61,7 @@ def list_presets() -> list[StrategyPreset]:
 
 @router.post("/strategies/validate", response_model=ValidationResult)
 def validate_strategy(payload: ValidateTreeRequest) -> ValidationResult:
+    # 驗證策略 AST 結構、自動補齊節點 id，並回傳所需標的與最大 warmup 天數
     try:
         return validate_strategy_tree(payload.tree)
     except Exception as exc:  # noqa: BLE001
@@ -98,6 +99,7 @@ def get_strategy(strategy_id: str, request: Request) -> StrategyRecord:
 def update_strategy(
     strategy_id: str, payload: StrategyUpdateRequest, request: Request
 ) -> StrategyRecord:
+    # 內建 preset 受資料庫層保護，不可直接修改或刪除
     try:
         rec = get_ctx(request).db.update_strategy(
             strategy_id,

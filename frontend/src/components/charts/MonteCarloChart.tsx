@@ -178,13 +178,13 @@ export const MonteCarloChart: React.FC<MonteCarloChartProps> = ({
         <div className="section-kicker" style={{ marginBottom: 6 }}>
           Monte Carlo Confidence Fan (P10 · P25 · P50 · P75 · P90 — {inflationAdjusted ? "Real" : "Nominal"})
         </div>
-        <EChartBox option={fanOption} theme={theme} height={360} />
+        <EChartBox option={fanOption} theme={theme} height={500} />
       </div>
       <div className="hairline-panel" style={{ padding: 12 }}>
         <div className="section-kicker" style={{ marginBottom: 6 }}>
           Terminal Wealth Distribution (Nominal)
         </div>
-        <EChartBox option={histOption} theme={theme} height={360} />
+        <EChartBox option={histOption} theme={theme} height={500} />
       </div>
     </div>
   );

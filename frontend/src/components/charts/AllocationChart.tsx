@@ -17,20 +17,17 @@ export const AllocationChart: React.FC<AllocationChartProps> = ({ simulation, th
     const idxList = downsampleIndices(dates.length, 320);
     const sampledDates = idxList.map((i) => dates[i]);
 
-    const symbolSet = new Set<string>();
-    for (const row of weights_history) {
-      for (const k of Object.keys(row)) {
-        if ((row[k] ?? 0) > 0.0001) symbolSet.add(k);
-      }
-    }
-    const symbols = Array.from(symbolSet).sort((a, b) => {
-      if (a === "CASH") return 1;
-      if (b === "CASH") return -1;
-      return a.localeCompare(b);
-    });
+    const symbols = Object.keys(weights_history)
+      .filter((k) => (weights_history[k] ?? []).some((w) => w > 0.0001))
+      .sort((a, b) => {
+        if (a === "CASH") return 1;
+        if (b === "CASH") return -1;
+        return a.localeCompare(b);
+      });
 
     const series: echarts.SeriesOption[] = symbols.map((sym, idx) => {
       const color = sym === "CASH" ? tokens.textMuted : tokens.palette[idx % tokens.palette.length];
+      const seriesArr = weights_history[sym] ?? [];
       return {
         name: sym,
         type: "line",
@@ -39,7 +36,7 @@ export const AllocationChart: React.FC<AllocationChartProps> = ({ simulation, th
         lineStyle: { width: 1 },
         showSymbol: false,
         itemStyle: { color },
-        data: idxList.map((i) => Number((((weights_history[i]?.[sym] ?? 0) * 100)).toFixed(2))),
+        data: idxList.map((i) => Number(((seriesArr[i] ?? 0) * 100).toFixed(2))),
       };
     });
 
@@ -88,5 +85,5 @@ export const AllocationChart: React.FC<AllocationChartProps> = ({ simulation, th
     };
   }, [simulation, theme]);
 
-  return <EChartBox option={option} theme={theme} height={320} onAxisDateHover={onHoverDate} />;
+  return <EChartBox option={option} theme={theme} height={520} onAxisDateHover={onHoverDate} />;
 };

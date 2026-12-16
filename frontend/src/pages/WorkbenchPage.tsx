@@ -1,7 +1,6 @@
-import React, { useMemo, useState } from "react";
-import { Save } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Printer, Save } from "lucide-react";
 import type {
-  ActiveNodeInterval,
   BacktestConfig,
   BacktestRunResponse,
   BenchmarkSpec,
@@ -15,6 +14,8 @@ import { RollingCrisisView } from "../components/RollingCrisisView";
 import { StrategyTreeEditor } from "../components/StrategyTreeEditor";
 import { AllocationChart } from "../components/charts/AllocationChart";
 import { EquityDrawdownChart } from "../components/charts/EquityDrawdownChart";
+import { fmtCurrency, fmtNum, fmtPct, fmtVarianceUsd } from "../utils/format";
+import { findActiveInterval } from "../utils/intervals";
 
 interface WorkbenchPageProps {
   strategyName: string;
@@ -29,6 +30,7 @@ interface WorkbenchPageProps {
   theme: ThemeMode;
   onSaveStrategy: () => void;
   isSaving: boolean;
+  availableSymbols?: string[];
 }
 
 type ResultSubTab = "equity" | "allocation" | "rolling" | "ledger";
@@ -38,24 +40,6 @@ const QUICK_BENCHMARKS: { id: string; spec: BenchmarkSpec; label: string }[] = [
   { id: "QQQ", spec: { kind: "ticker", value: "QQQ", label: "QQQ" }, label: "QQQ" },
   { id: "60_40", spec: { kind: "preset", value: "preset_60_40", label: "60/40" }, label: "60/40" },
 ];
-
-function findActiveInterval(intervals: ActiveNodeInterval[], date: string | null): ActiveNodeInterval | null {
-  if (!date || intervals.length === 0) return null;
-  let lo = 0;
-  let hi = intervals.length - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const iv = intervals[mid];
-    if (date < iv.start_date) {
-      hi = mid - 1;
-    } else if (date > iv.end_date) {
-      lo = mid + 1;
-    } else {
-      return iv;
-    }
-  }
-  return null;
-}
 
 export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   strategyName,
@@ -70,12 +54,50 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   theme,
   onSaveStrategy,
   isSaving,
+  availableSymbols = [],
 }) => {
   const [subTab, setSubTab] = useState<ResultSubTab>("equity");
   const [inflationAdjusted, setInflationAdjusted] = useState(false);
   const [logScale, setLogScale] = useState(false);
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
   const [focusRange, setFocusRange] = useState<[string, string] | null>(null);
+  const [pastTrees, setPastTrees] = useState<StrategyNode[]>([]);
+  const [futureTrees, setFutureTrees] = useState<StrategyNode[]>([]);
+  const internalEditRef = useRef(false);
+
+  useEffect(() => {
+    if (internalEditRef.current) {
+      internalEditRef.current = false;
+      return;
+    }
+    setPastTrees([]);
+    setFutureTrees([]);
+  }, [tree]);
+
+  const handleTreeEdit = (next: StrategyNode) => {
+    internalEditRef.current = true;
+    setPastTrees((prev) => [...prev, tree].slice(-40));
+    setFutureTrees([]);
+    onTreeChange(next);
+  };
+
+  const handleUndo = () => {
+    if (!pastTrees.length) return;
+    const prevTree = pastTrees[pastTrees.length - 1];
+    internalEditRef.current = true;
+    setPastTrees((prev) => prev.slice(0, -1));
+    setFutureTrees((fut) => [tree, ...fut].slice(0, 40));
+    onTreeChange(prevTree);
+  };
+
+  const handleRedo = () => {
+    if (!futureTrees.length) return;
+    const nextTree = futureTrees[0];
+    internalEditRef.current = true;
+    setFutureTrees((fut) => fut.slice(1));
+    setPastTrees((prev) => [...prev, tree].slice(-40));
+    onTreeChange(nextTree);
+  };
 
   const primary = runResult?.strategies?.[0] ?? null;
 
@@ -101,6 +123,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
     <div className="workbench-split">
       {/* Left Rail: Living Strategy Tree + Parameters */}
       <aside
+        className="no-print"
         style={{
           borderRight: "1px solid var(--hairline)",
           background: "var(--bg-surface-elevated)",
@@ -163,10 +186,15 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
 
         <StrategyTreeEditor
           tree={tree}
-          onChange={onTreeChange}
+          onChange={handleTreeEdit}
           hoveredDate={hoveredDate}
           activeNodeIds={activeNodeIds}
           activeBranchLabel={activeInterval?.summary_label ?? null}
+          canUndo={pastTrees.length > 0}
+          canRedo={futureTrees.length > 0}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          availableSymbols={availableSymbols}
         />
 
         <ConfigPanel config={config} onChange={onConfigChange} />
@@ -188,6 +216,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
 
             {/* Chart Sub-nav & Display Toggles */}
             <div
+              className="no-print"
               style={{
                 padding: "8px 14px",
                 borderBottom: "1px solid var(--hairline)",
@@ -259,6 +288,14 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                     </button>
                   </div>
                 )}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => window.print()}
+                  title="Print or Save One-Page Tear Sheet PDF"
+                >
+                  <Printer size={12} /> Tear Sheet
+                </button>
               </div>
             </div>
 
@@ -306,6 +343,81 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
             {subTab === "ledger" && (
               <LedgerTable ledger={primary.simulation.ledger} runId={runResult.run_id} fullRun={runResult} />
             )}
+
+            {/* Printable One-Page Tear Sheet */}
+            <div className="print-only" style={{ padding: "18px 20px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", borderBottom: "2px solid #181816", paddingBottom: 8, marginBottom: 14 }}>
+                <div>
+                  <div className="section-kicker" style={{ color: "#64615A" }}>FOLIO BACKTEST TEAR SHEET</div>
+                  <h1 className="serif-title" style={{ margin: "2px 0 0 0", fontSize: 22 }}>{strategyName}</h1>
+                </div>
+                <div className="mono-num" style={{ fontSize: 12, textAlign: "right" }}>
+                  <div>{runResult.alignment_notice.effective_start_date} → {runResult.alignment_notice.effective_end_date}</div>
+                  <div style={{ color: "#64615A" }}>Initial Capital {fmtCurrency(config.initial_capital)}</div>
+                </div>
+              </div>
+
+              <p style={{ fontSize: 11.5, color: "#64615A", margin: "0 0 12px 0" }}>
+                {runResult.alignment_notice.message}
+              </p>
+
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, marginBottom: 16 }}>
+                {[
+                  ["Ending (Nom / Real)", `${fmtCurrency(primary.metrics.ending_value_nominal)} / ${fmtCurrency(primary.metrics.ending_value_real)}`],
+                  ["TWR CAGR (Nom / Real)", `${fmtPct(primary.metrics.twr_cagr_nominal, 2, true)} / ${fmtPct(primary.metrics.twr_cagr_real, 2, true)}`],
+                  ["XIRR (Nom / Real)", `${fmtPct(primary.metrics.xirr_nominal, 2, true)} / ${fmtPct(primary.metrics.xirr_real, 2, true)}`],
+                  ["Max Drawdown", `${fmtPct(primary.metrics.max_drawdown, 2)} (${primary.metrics.max_underwater_days}d)`],
+                  ["Sharpe / Sortino / Calmar", `${fmtNum(primary.metrics.sharpe_ratio)} / ${fmtNum(primary.metrics.sortino_ratio)} / ${fmtNum(primary.metrics.calmar_ratio)}`],
+                  ["Daily P/L Var (σ)", `${fmtVarianceUsd(primary.metrics.daily_pnl_variance)} (±${fmtCurrency(primary.metrics.daily_pnl_std)})`],
+                  ["CVaR 95% / Skew", `${fmtPct(primary.metrics.cvar_95, 2)} / ${fmtNum(primary.metrics.return_skewness, 2)}`],
+                  ["Turnover / Fees", `${fmtPct(primary.metrics.annualized_turnover, 1)} / ${fmtCurrency(primary.metrics.total_fees_slippage)}`],
+                ].map(([label, val]) => (
+                  <div key={label} style={{ border: "1px solid #d6d1c4", padding: "6px 8px" }}>
+                    <div style={{ fontSize: 10, color: "#64615A", textTransform: "uppercase" }}>{label}</div>
+                    <div className="mono-num" style={{ fontSize: 12, fontWeight: 600, marginTop: 2 }}>{val}</div>
+                  </div>
+                ))}
+              </div>
+
+              {primary.crisis_breakdown.length > 0 && (
+                <div style={{ marginBottom: 14 }}>
+                  <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", marginBottom: 4 }}>Historical Crisis Performance</div>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
+                    <thead>
+                      <tr style={{ borderBottom: "1px solid #181816", textAlign: "left" }}>
+                        <th style={{ padding: "4px 6px" }}>Regime</th>
+                        <th style={{ padding: "4px 6px" }}>Window</th>
+                        <th style={{ padding: "4px 6px", textAlign: "right" }}>Return</th>
+                        <th style={{ padding: "4px 6px", textAlign: "right" }}>Max DD</th>
+                        <th style={{ padding: "4px 6px", textAlign: "right" }}>Recovery</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {primary.crisis_breakdown.map((c) => (
+                        <tr key={c.name} style={{ borderBottom: "1px solid #d6d1c4" }}>
+                          <td style={{ padding: "4px 6px" }}>{c.name}</td>
+                          <td className="mono-num" style={{ padding: "4px 6px" }}>{c.overlap_start} → {c.overlap_end}</td>
+                          <td className="mono-num" style={{ padding: "4px 6px", textAlign: "right" }}>{fmtPct(c.total_return, 2, true)}</td>
+                          <td className="mono-num" style={{ padding: "4px 6px", textAlign: "right" }}>{fmtPct(c.max_drawdown, 2)}</td>
+                          <td className="mono-num" style={{ padding: "4px 6px", textAlign: "right" }}>{c.recovery_days !== null ? `${c.recovery_days}d` : "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <div>
+                <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", marginBottom: 4 }}>Annual Returns</div>
+                <div className="mono-num" style={{ display: "flex", flexWrap: "wrap", gap: 8, fontSize: 11 }}>
+                  {primary.calendar_matrix.map((row) => (
+                    <span key={row.year} style={{ border: "1px solid #d6d1c4", padding: "3px 6px" }}>
+                      {row.year}: <b>{fmtPct(row.annual_return, 1, true)}</b>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
           </>
         )}
       </section>

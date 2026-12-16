@@ -29,6 +29,18 @@ export function fmtNum(val: number | null | undefined, digits = 2): string {
   return val.toFixed(digits);
 }
 
+export function fmtVarianceUsd(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
+  if (Math.abs(val) < 1000) {
+    return `${val.toFixed(0)} USD²`;
+  }
+  const formatted = new Intl.NumberFormat("en-US", {
+    notation: "compact",
+    maximumFractionDigits: 2,
+  }).format(val);
+  return `${formatted} USD²`;
+}
+
 export interface ChartThemePalette {
   bgGround: string;
   bgSurface: string;

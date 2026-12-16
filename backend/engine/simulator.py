@@ -100,6 +100,7 @@ class MarketFrame:
     symbols: dict[str, SymbolFrame]
     cpi_index: pd.Series
     tbill_rate: pd.Series
+    macro_series: dict[str, pd.Series] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -332,6 +333,7 @@ def _drift_breached(
 
 @dataclass
 class _PortfolioState:
+    # 模擬器雙現金帳戶狀態：strategic_cash 屬策略目標現金部位，unallocated_cash_pool 存放碎股/股利餘額待下次再平衡投入
     config: BacktestConfig
     shares: dict[str, float] = field(default_factory=dict)
     strategic_cash: float = 0.0
@@ -866,6 +868,8 @@ def run_simulation(
     adj_close_map[CASH_SYMBOL] = build_cash_adj_close(
         dates, config.cash_yield_mode, market.tbill_rate
     )
+    for macro_name, macro_vals in market.macro_series.items():
+        adj_close_map[f"MACRO:{macro_name}"] = macro_vals
     indicator_cache = IndicatorCache(
         adj_close_map, effective_start_idx=start
     )
@@ -957,6 +961,7 @@ def run_simulation(
             state.accrue_cash_interest(_rate_at(market.tbill_rate, idx - 1), date)
 
         # 2. pending next-open fills (rebalance first, then DCA / withdrawal)
+        # Step 2 (Open Fill): 執行昨日收盤排程之再平衡／切換與到期 DCA／FIRE 提領，防止前視偏差
         open_prices = _price_map(market, idx, "open")
         nav_open_before_cf = state.nav(open_prices)
         if pending_target is not None:
@@ -994,6 +999,7 @@ def run_simulation(
         # 3. ex-dividend events on today's (post-fill) holdings
         state.apply_dividends(market.symbols, date, idx)
 
+        # Step 4 (Close Signal): 僅使用當日及歷史已收盤資料評估 AST 訊號、偏離閾值與日曆再平衡
         close_prices = _price_map(market, idx, "close")
         nav_before_decision = state.nav(close_prices)
 

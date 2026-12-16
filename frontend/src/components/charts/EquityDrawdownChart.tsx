@@ -258,8 +258,8 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
           }
         : undefined,
       grid: [
-        { left: 66, right: 20, top: 36, height: "56%" },
-        { left: 66, right: 20, top: "71%", height: "19%" },
+        { left: 68, right: 22, top: 38, height: "60%" },
+        { left: 68, right: 22, top: "72%", height: "19%" },
       ],
       xAxis: [
         {
@@ -392,7 +392,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
       <EChartBox
         option={option}
         theme={theme}
-        height={440}
+        height={660}
         onAxisDateHover={onHoverDate}
         onBrushRange={handleBrushRange}
         enableLineXBrush={brushMode}

@@ -318,3 +318,64 @@ def test_rolling_windows_calendar_matrix_and_crisis_filter() -> None:
     assert gfc.benchmark_return == pytest.approx(0.0)
     assert gfc.excess_return == pytest.approx(gfc.total_return)
     assert gfc.recovery_days is None or gfc.recovery_days >= 0
+
+
+# ---------------------------------------------------------------------------
+# 5. Daily P/L variance excludes external cashflows
+# ---------------------------------------------------------------------------
+
+
+def test_daily_pnl_variance_excludes_external_cashflows() -> None:
+    dates = pd.bdate_range("2022-01-03", periods=5)
+    market = make_market(dates)
+
+    # Zero market return with external DCA cashflows must still have 0 P/L variance
+    flat_dca = build_dca_result(
+        dates,
+        np.zeros(5),
+        {1: 500.0, 3: 1_000.0},
+        initial=10_000.0,
+    )
+    flat_metrics = compute_metrics(flat_dca, market, initial_capital=10_000.0)
+    assert flat_metrics.daily_pnl_variance == pytest.approx(0.0, abs=1e-12)
+    assert flat_metrics.daily_pnl_std == pytest.approx(0.0, abs=1e-12)
+
+    # Varying daily P/L with DCA cashflows and withdrawals
+    nav = np.array([10_100.0, 10_400.0, 10_350.0, 10_800.0, 10_700.0])
+    external = [0.0, 500.0, 0.0, 200.0, -300.0]
+    expected_pnl = np.array([100.0, -200.0, -50.0, 250.0, 200.0])
+    varying = make_result(
+        dates,
+        np.zeros(5),
+        nav,
+        external=external,
+        total_contributed=10_700.0,
+        total_withdrawn=300.0,
+    )
+    metrics = compute_metrics(varying, market, initial_capital=10_000.0)
+    assert metrics.daily_pnl_variance == pytest.approx(float(np.var(expected_pnl, ddof=1)), rel=1e-9)
+    assert metrics.daily_pnl_std == pytest.approx(float(np.std(expected_pnl, ddof=1)), rel=1e-9)
+
+
+def test_return_variance_cvar95_and_skewness() -> None:
+    dates = pd.bdate_range("2022-01-03", periods=40)
+    market = make_market(dates)
+    rng = np.random.default_rng(7)
+    returns = rng.normal(0.0005, 0.01, size=40)
+    returns[0] = -0.06  # left-tail shock
+    returns[1] = -0.04
+    nav = 10_000.0 * np.cumprod(1.0 + returns)
+    sim = make_result(dates, returns, nav, total_contributed=10_000.0)
+    metrics = compute_metrics(sim, market, initial_capital=10_000.0)
+
+    expected_var = float(np.var(returns, ddof=1))
+    sorted_r = np.sort(returns)
+    tail_k = max(1, int(math.floor(len(returns) * 0.05)))
+    expected_cvar = float(np.mean(sorted_r[:tail_k]))
+    n = len(returns)
+    std = float(np.std(returns, ddof=1))
+    expected_skew = float((n / ((n - 1) * (n - 2))) * np.sum(((returns - np.mean(returns)) / std) ** 3))
+
+    assert metrics.daily_return_variance == pytest.approx(expected_var, rel=1e-9)
+    assert metrics.cvar_95 == pytest.approx(expected_cvar, rel=1e-9)
+    assert metrics.return_skewness == pytest.approx(expected_skew, rel=1e-9)

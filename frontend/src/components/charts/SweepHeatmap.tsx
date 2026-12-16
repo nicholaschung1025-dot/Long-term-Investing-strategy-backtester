@@ -155,14 +155,31 @@ export const SweepHeatmap: React.FC<SweepHeatmapProps> = ({ result, metric, them
             ambient: { intensity: 0.45 },
           },
         },
-        series: [
-          {
-            type: "surface",
-            wireframe: { show: true, lineStyle: { color: tokens.hairline, width: 0.7 } },
-            shading: "lambert",
-            data: data2d.filter((d): d is [number, number, number] => d[2] !== null),
-          },
-        ],
+        series: (() => {
+          const validPoints = data2d.filter((d): d is [number, number, number] => d[2] !== null);
+          const completeLattice =
+            xAxis.values.length >= 2 &&
+            yAxis.values.length >= 2 &&
+            validPoints.length === xAxis.values.length * yAxis.values.length;
+          if (completeLattice) {
+            return [
+              {
+                type: "surface",
+                dataShape: [yAxis.values.length, xAxis.values.length],
+                wireframe: { show: true, lineStyle: { color: tokens.hairline, width: 0.7 } },
+                shading: "lambert",
+                data: validPoints,
+              },
+            ];
+          }
+          return [
+            {
+              type: "bar3D",
+              shading: "lambert",
+              data: validPoints,
+            },
+          ];
+        })(),
       };
     }
 
@@ -290,7 +307,7 @@ export const SweepHeatmap: React.FC<SweepHeatmapProps> = ({ result, metric, them
         )}
       </div>
 
-      <EChartBox option={option} theme={theme} height={410} />
+      <EChartBox option={option} theme={theme} height={540} needsGL={effectiveMode === "3d"} />
     </div>
   );
 };

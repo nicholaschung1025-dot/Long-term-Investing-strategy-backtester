@@ -48,6 +48,11 @@ def _make_equity(
     )
 
 
+class _OfflineFredProvider(FredProvider):
+    def fetch_series(self, series_id: str) -> tuple[pd.Series, str]:
+        return self._fetch_bundled(series_id)
+
+
 def _create_test_client(tmp_path: Path) -> TestClient:
     dates = pd.bdate_range("2020-01-01", "2023-12-29")
     provider = _SyntheticProvider(
@@ -61,7 +66,7 @@ def _create_test_client(tmp_path: Path) -> TestClient:
     app = create_app(
         data_dir=tmp_path,
         provider=provider,
-        fred=FredProvider(bundled_dir=Path("data_cache/bundled")),
+        fred=_OfflineFredProvider(bundled_dir=Path("data_cache/bundled")),
         offline_only=False,
     )
     return TestClient(app)

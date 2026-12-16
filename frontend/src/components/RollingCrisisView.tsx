@@ -161,7 +161,7 @@ export const RollingCrisisView: React.FC<RollingCrisisViewProps> = ({ result, th
           </div>
         )}
 
-        {rollingOption && <EChartBox option={rollingOption} theme={theme} height={220} />}
+        {rollingOption && <EChartBox option={rollingOption} theme={theme} height={340} />}
       </div>
 
       {/* 2. Crisis Stress Matrix */}

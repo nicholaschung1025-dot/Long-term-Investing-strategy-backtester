@@ -171,6 +171,7 @@ def run_parameter_sweep(
     market_loader: Callable[[list[str], int], MarketFrame],
     req: SweepRequest,
 ) -> SweepResult:
+    # 1. 先展開所有格點組合並求出所需之全部股票與最大指標 warmup 天數，一次載入共用 MarketFrame
     base = validate_strategy_tree(tree)
     cells = _build_grid(base.tree.model_dump(), config, req)
 
@@ -192,6 +193,7 @@ def run_parameter_sweep(
         key: [[None] * cols for _ in range(rows)] for key in METRIC_KEYS
     }
 
+    # 2. 逐格點執行模擬並彙整 6 項指標矩陣與最佳格點座標
     best: SweepBestPoint | None = None
     for flat_index, (cell_tree, cell_config, _symbols, _warmup) in enumerate(cells):
         result = run_simulation(cell_tree, cell_config, market)

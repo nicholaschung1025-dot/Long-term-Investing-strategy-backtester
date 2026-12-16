@@ -8,6 +8,7 @@ import type {
   MonteCarloConfigPayload,
   MonteCarloResult,
   RefreshResponse,
+  RunDetailRecord,
   RunSummaryRecord,
   StrategyInputSpec,
   StrategyNode,
@@ -67,6 +68,21 @@ function jsonInit(method: string, body: unknown): RequestInit {
   };
 }
 
+function cleanOperand(op: StrategyNode extends never ? never : import("./types").Operand): import("./types").Operand {
+  if (op.kind === "constant") {
+    return { kind: "constant", value: Number(op.value) };
+  }
+  if (op.kind === "macro") {
+    return { kind: "macro", series: op.series, window: op.window ?? null };
+  }
+  return {
+    kind: "indicator",
+    symbol: op.symbol.trim().toUpperCase(),
+    indicator: op.indicator,
+    window: op.window ?? null,
+  };
+}
+
 /** Ensures clean AST payload matching Pydantic extra="forbid". */
 export function cleanStrategyNode(node: StrategyNode): StrategyNode {
   if (node.type === "asset") {
@@ -92,25 +108,9 @@ export function cleanStrategyNode(node: StrategyNode): StrategyNode {
       type: "if_else",
       combinator: node.combinator,
       conditions: node.conditions.map((c) => ({
-        left:
-          c.left.kind === "constant"
-            ? { kind: "constant", value: Number(c.left.value) }
-            : {
-                kind: "indicator",
-                symbol: c.left.symbol.trim().toUpperCase(),
-                indicator: c.left.indicator,
-                window: c.left.window ?? null,
-              },
+        left: cleanOperand(c.left),
         operator: c.operator,
-        right:
-          c.right.kind === "constant"
-            ? { kind: "constant", value: Number(c.right.value) }
-            : {
-                kind: "indicator",
-                symbol: c.right.symbol.trim().toUpperCase(),
-                indicator: c.right.indicator,
-                window: c.right.window ?? null,
-              },
+        right: cleanOperand(c.right),
       })),
       then_branch: cleanStrategyNode(node.then_branch),
       else_branch: cleanStrategyNode(node.else_branch),
@@ -315,7 +315,7 @@ export const api = {
     ),
 
   listRuns: () => request<RunSummaryRecord[]>("/api/v1/runs"),
-  getRun: (id: string) => request<BacktestRunResponse>(`/api/v1/runs/${encodeURIComponent(id)}`),
+  getRun: (id: string) => request<RunDetailRecord>(`/api/v1/runs/${encodeURIComponent(id)}`),
   deleteRun: (id: string) =>
     request<{ deleted: boolean }>(`/api/v1/runs/${encodeURIComponent(id)}`, { method: "DELETE" }),
   exportRunUrl: (id: string, format: "csv" | "json") =>

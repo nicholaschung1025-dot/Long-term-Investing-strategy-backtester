@@ -12,6 +12,14 @@ export type IndicatorKind =
   | "drawdown"
   | "volatility";
 
+export type MacroSeriesId =
+  | "CPI_YOY"
+  | "DTB3"
+  | "DGS10"
+  | "T10Y2Y"
+  | "FEDFUNDS"
+  | "UNRATE";
+
 export type CompareOperator = ">" | ">=" | "<" | "<=";
 export type Combinator = "AND" | "OR";
 
@@ -24,6 +32,11 @@ export type Operand =
       kind: "indicator";
       symbol: string;
       indicator: IndicatorKind;
+      window?: number | null;
+    }
+  | {
+      kind: "macro";
+      series: MacroSeriesId;
       window?: number | null;
     };
 
@@ -186,6 +199,7 @@ export interface ValidateStrategyResponse {
   symbols: string[];
   max_warmup_days: number;
   warnings: string[];
+  macro_series?: string[];
 }
 
 export interface ComparisonSetRecord {
@@ -214,12 +228,16 @@ export interface StrategyInputSpec {
 }
 
 export interface AlignmentNotice {
-  requested_start: string | null;
-  effective_start: string;
-  effective_end: string;
-  warmup_bars: number;
-  limiting_symbol: string;
-  symbol_start_dates: Record<string, string>;
+  requested_start_date: string;
+  requested_end_date: string;
+  effective_start_date: string;
+  effective_end_date: string;
+  warmup_days_applied: number;
+  trimmed_start: boolean;
+  trimmed_end: boolean;
+  constraining_start_symbols: string[];
+  constraining_end_symbols: string[];
+  macro_fallback_used: boolean;
   message: string;
 }
 
@@ -229,11 +247,11 @@ export interface LedgerEntry {
   symbol: string;
   shares_delta: number;
   price: number;
-  cash_delta: number;
-  fee: number;
-  slippage: number;
+  gross_amount: number;
   tax: number;
-  note: string;
+  fee_slippage: number;
+  net_cash_impact: number;
+  notes: string;
 }
 
 export interface ActiveNodeInterval {
@@ -256,7 +274,7 @@ export interface SimulationResult {
   twr_daily_returns: number[];
   twr_index: number[];
   external_cashflows: number[];
-  weights_history: Record<string, number>[];
+  weights_history: Record<string, number[]>;
   ledger: LedgerEntry[];
   active_node_intervals: ActiveNodeInterval[];
   event_markers: ChartEventMarker[];
@@ -302,6 +320,11 @@ export interface MetricsSummary {
   best_year: [number, number] | null;
   worst_year: [number, number] | null;
   positive_months_pct: number;
+  daily_pnl_variance: number;
+  daily_pnl_std: number;
+  daily_return_variance: number;
+  cvar_95: number;
+  return_skewness: number | null;
   active_until: string | null;
   depleted_date: string | null;
 }
@@ -353,14 +376,31 @@ export interface BacktestRunResponse {
   benchmarks: SingleStrategyResult[];
 }
 
+export interface RunSummaryPayload {
+  alignment_notice?: AlignmentNotice;
+  primary_metrics?: Partial<MetricsSummary>;
+  strategy_names?: string[];
+  [key: string]: unknown;
+}
+
 export interface RunSummaryRecord {
   id: string;
+  run_type: string;
+  strategy_id: string | null;
   title: string;
+  summary: RunSummaryPayload;
   created_at: string;
-  start_date: string;
-  end_date: string;
-  strategy_names: string[];
-  summary_metrics: Record<string, unknown>;
+}
+
+export interface RunDetailRecord {
+  id: string;
+  run_type: string;
+  strategy_id: string | null;
+  title: string;
+  request: Record<string, unknown>;
+  summary: RunSummaryPayload;
+  result: BacktestRunResponse;
+  created_at: string;
 }
 
 /* ─────────────────────────── Monte Carlo & Sweep ─────────────────────────── */

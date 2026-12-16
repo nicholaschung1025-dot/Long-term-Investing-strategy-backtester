@@ -14,11 +14,13 @@ import type {
   ThemeMode,
 } from "./api/types";
 import { AppShell } from "./components/AppShell";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ensureNodeIds } from "./components/StrategyTreeEditor";
 import { ComparePage } from "./pages/ComparePage";
 import { LibraryDataPage } from "./pages/LibraryDataPage";
 import { StressTestPage } from "./pages/StressTestPage";
 import { WorkbenchPage } from "./pages/WorkbenchPage";
+import { unwrapRunDetail } from "./utils/runs";
 
 const INITIAL_TREE: StrategyNode = ensureNodeIds({
   type: "weight",
@@ -176,76 +178,90 @@ export const App: React.FC = () => {
       alignmentNotice={runResult?.alignment_notice ?? null}
       statusError={statusError}
     >
-      {activeTab === "workbench" && (
-        <WorkbenchPage
-          strategyName={strategyName}
-          onStrategyNameChange={(n) => {
-            setStrategyName(n);
-            setSelectedPresetId("");
-          }}
-          tree={tree}
-          onTreeChange={(next) => {
-            setTree(next);
-            setSelectedPresetId("");
-          }}
-          config={config}
-          onConfigChange={setConfig}
-          benchmarks={benchmarks}
-          onBenchmarksChange={setBenchmarks}
-          runResult={runResult}
-          theme={theme}
-          onSaveStrategy={() => void handleSaveStrategy()}
-          isSaving={isSaving}
-        />
-      )}
+      <ErrorBoundary resetKey={activeTab}>
+        {activeTab === "workbench" && (
+          <WorkbenchPage
+            strategyName={strategyName}
+            onStrategyNameChange={(n) => {
+              setStrategyName(n);
+              setSelectedPresetId("");
+            }}
+            tree={tree}
+            onTreeChange={(next) => {
+              setTree(next);
+              setSelectedPresetId("");
+            }}
+            config={config}
+            onConfigChange={setConfig}
+            benchmarks={benchmarks}
+            onBenchmarksChange={setBenchmarks}
+            runResult={runResult}
+            theme={theme}
+            onSaveStrategy={() => void handleSaveStrategy()}
+            isSaving={isSaving}
+            availableSymbols={tickers.filter((t) => t.source !== "fred").map((t) => t.symbol)}
+          />
+        )}
 
-      {activeTab === "compare" && (
-        <ComparePage
-          presets={presets}
-          savedStrategies={savedStrategies}
-          comparisonSets={comparisonSets}
-          currentName={strategyName}
-          currentTree={tree}
-          sharedConfig={config}
-          offlineOnly={offlineOnly}
-          theme={theme}
-          onRefreshSets={() => void refreshMetadata()}
-        />
-      )}
+        {activeTab === "compare" && (
+          <ComparePage
+            presets={presets}
+            savedStrategies={savedStrategies}
+            comparisonSets={comparisonSets}
+            currentName={strategyName}
+            currentTree={tree}
+            sharedConfig={config}
+            offlineOnly={offlineOnly}
+            theme={theme}
+            onRefreshSets={() => void refreshMetadata()}
+          />
+        )}
 
-      {activeTab === "stress" && (
-        <StressTestPage
-          strategyName={strategyName}
-          tree={tree}
-          config={config}
-          offlineOnly={offlineOnly}
-          theme={theme}
-        />
-      )}
+        {activeTab === "stress" && (
+          <StressTestPage
+            strategyName={strategyName}
+            tree={tree}
+            config={config}
+            offlineOnly={offlineOnly}
+            theme={theme}
+          />
+        )}
 
-      {activeTab === "library" && (
-        <LibraryDataPage
-          tickers={tickers}
-          presets={presets}
-          savedStrategies={savedStrategies}
-          runs={runs}
-          onRefreshAll={async () => {
-            await refreshMetadata();
-          }}
-          onLoadStrategy={(name, item) => {
-            setStrategyName(name);
-            setTree(ensureNodeIds(item.tree));
-            setConfig(item.default_config);
-            setSelectedPresetId("is_preset" in item && !item.is_preset ? "" : item.id);
-            setActiveTab("workbench");
-          }}
-          onLoadRun={async (runId) => {
-            const loaded = await api.getRun(runId);
-            setRunResult(loaded);
-            setActiveTab("workbench");
-          }}
-        />
-      )}
+        {activeTab === "library" && (
+          <LibraryDataPage
+            tickers={tickers}
+            presets={presets}
+            savedStrategies={savedStrategies}
+            runs={runs}
+            onRefreshAll={async () => {
+              await refreshMetadata();
+            }}
+            onLoadStrategy={(name, item) => {
+              setStrategyName(name);
+              setTree(ensureNodeIds(item.tree));
+              setConfig(item.default_config);
+              setSelectedPresetId("is_preset" in item && !item.is_preset ? "" : item.id);
+              setActiveTab("workbench");
+            }}
+            onLoadRun={async (runId) => {
+              try {
+                const loaded = await api.getRun(runId);
+                const unwrapped = unwrapRunDetail(loaded);
+                if (!unwrapped) {
+                  setStatusError("Snapshot result payload is missing or empty.");
+                  return;
+                }
+                setStatusError(null);
+                setRunResult(unwrapped);
+                setStrategyName(loaded.title || unwrapped.strategies[0].name);
+                setActiveTab("workbench");
+              } catch (e) {
+                setStatusError(e instanceof Error ? e.message : "Failed to load run snapshot");
+              }
+            }}
+          />
+        )}
+      </ErrorBoundary>
     </AppShell>
   );
 };

@@ -49,6 +49,7 @@ def compute_indicator(
     if indicator == "cum_return":
         return prices / prices.shift(window) - 1.0
 
+    # 依 Wilder 指數平滑法（alpha = 1/n）計算 RSI，並處理漲跌為零的極端邊界
     if indicator == "rsi":
         n = window or 14
         delta = prices.diff()
@@ -63,6 +64,7 @@ def compute_indicator(
         rsi = rsi.mask((avg_loss == 0.0) & (avg_gain > 0.0), 100.0)
         return rsi.mask((avg_loss == 0.0) & (avg_gain == 0.0), 50.0)
 
+    # 未指定 rolling window 時，固定以 effective_start_idx 之後的區間峰值起算（不跨 warmup 期偷看高點）
     if indicator == "drawdown":
         if window is not None:
             peak = prices.rolling(window=window, min_periods=1).max()
@@ -103,6 +105,7 @@ class IndicatorCache:
     def get_value(
         self, symbol: str, indicator: str, window: int | None, idx: int
     ) -> float:
+        # 嚴格拒絕 NaN 指標值，避免 warmup 不足時無聲退化
         value = float(self.get(symbol, indicator, window).iloc[idx])
         if math.isnan(value):
             raise ValueError(

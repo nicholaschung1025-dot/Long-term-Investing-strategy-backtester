@@ -82,6 +82,7 @@ def compute_rolling_returns(
     benchmark_twr_daily: pd.Series | None = None,
     active_until: str | None = None,
 ) -> dict[str, RollingWindowStats | Literal["insufficient_history"]]:
+    # 計算 1Y / 3Y / 5Y / 10Y 滾動年化 TWR 分位數，資料長度不足時回傳 "insufficient_history"
     series, idx = _slice_active(twr_daily, dates, active_until)
     bench_series: pd.Series | None = None
     if benchmark_twr_daily is not None:
@@ -144,6 +145,7 @@ def compute_crisis_breakdown(
     dates: pd.DatetimeIndex,
     benchmark_twr_daily: pd.Series | None = None,
 ) -> list[CrisisStats]:
+    # 針對四大歷史危機區間（Dot-Com / GFC / COVID / 2022 升息熊市）統計區間報酬、回撤與創新高天數
     if len(dates) == 0:
         return []
     idx = pd.DatetimeIndex(dates)

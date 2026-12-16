@@ -13,7 +13,7 @@ import type {
   ThemeMode,
 } from "../api/types";
 import { EquityDrawdownChart } from "../components/charts/EquityDrawdownChart";
-import { fmtCurrency, fmtNum, fmtPct } from "../utils/format";
+import { fmtCurrency, fmtNum, fmtPct, fmtVarianceUsd } from "../utils/format";
 
 interface ComparePageProps {
   presets: StrategyPreset[];
@@ -260,7 +260,7 @@ export const ComparePage: React.FC<ComparePageProps> = ({
 
           <div className="hairline-panel" style={{ padding: 14, overflowX: "auto" }}>
             <div className="section-kicker" style={{ marginBottom: 8 }}>
-              Side-by-Side Metrics Matrix ({result.alignment_notice.effective_start} → {result.alignment_notice.effective_end})
+              Side-by-Side Metrics Matrix ({result.alignment_notice.effective_start_date} → {result.alignment_notice.effective_end_date})
             </div>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
               <thead>
@@ -274,6 +274,7 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                   <th style={{ padding: "6px 8px" }}>Sharpe</th>
                   <th style={{ padding: "6px 8px" }}>Sortino</th>
                   <th style={{ padding: "6px 8px" }}>Calmar</th>
+                  <th style={{ padding: "6px 8px" }}>P/L Var (USD²)</th>
                   <th style={{ padding: "6px 8px" }}>Turnover</th>
                 </tr>
               </thead>
@@ -313,6 +314,13 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                       </td>
                       <td className="mono-num" style={{ padding: "7px 8px", textAlign: "right" }}>
                         {fmtNum(m.calmar_ratio)}
+                      </td>
+                      <td
+                        className="mono-num"
+                        style={{ padding: "7px 8px", textAlign: "right" }}
+                        title={`${(m.daily_pnl_variance ?? 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} USD²`}
+                      >
+                        {fmtVarianceUsd(m.daily_pnl_variance ?? 0)}
                       </td>
                       <td className="mono-num" style={{ padding: "7px 8px", textAlign: "right" }}>
                         {fmtPct(m.annualized_turnover, 1)}

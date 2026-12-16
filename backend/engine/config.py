@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 
 class _Model(BaseModel):
+    # 所有回測設定模型啟用 extra="forbid"，防止前端錯字或過時欄位默默被忽略
     model_config = ConfigDict(extra="forbid")
 
 
@@ -15,6 +16,7 @@ class DrawdownBoostTier(_Model):
 
 
 class DcaConfig(_Model):
+    # 定期定額（DCA）設定：支援固定/通膨階梯加碼及依投資組合/參考標的回撤觸發的加倍買進階梯
     frequency: Literal[
         "none", "weekly", "biweekly", "monthly", "quarterly", "annual"
     ] = "none"
@@ -53,6 +55,7 @@ class DcaConfig(_Model):
 
 
 class WithdrawalConfig(_Model):
+    # FIRE 退休提領設定：支援固定金額（含 CPI 調整）與按淨值比例提領
     frequency: Literal["none", "monthly", "quarterly", "annual"] = "none"
     mode: Literal["fixed_amount", "percent_of_portfolio"] = "fixed_amount"
     annual_amount: float = Field(default=0.0, ge=0.0)
@@ -82,6 +85,7 @@ class RebalanceConfig(_Model):
 
 
 class BacktestConfig(_Model):
+    # 單次回測全域執行環境：本金、下單時點（次日開盤/當日收盤）、現金利息與通膨平減模式
     start_date: str
     end_date: str
     initial_capital: float = Field(default=100000.0, ge=0.0)

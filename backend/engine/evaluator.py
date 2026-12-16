@@ -14,6 +14,7 @@ from .ast import (
     FilterRankNode,
     IfElseNode,
     IndicatorOperand,
+    MacroOperand,
     StrategyNode,
     WeightNode,
 )
@@ -49,10 +50,19 @@ def _prepend(node_id: str | None, ids: list[str]) -> list[str]:
 
 
 def _operand_value(
-    operand: ConstantOperand | IndicatorOperand, idx: int, indicator_cache: IndicatorCache
+    operand: ConstantOperand | IndicatorOperand | MacroOperand,
+    idx: int,
+    indicator_cache: IndicatorCache,
 ) -> float:
     if isinstance(operand, ConstantOperand):
         return operand.value
+    if isinstance(operand, MacroOperand):
+        return indicator_cache.get_value(
+            f"MACRO:{operand.series}",
+            "price" if operand.window is None else "sma",
+            operand.window,
+            idx,
+        )
     return indicator_cache.get_value(operand.symbol, operand.indicator, operand.window, idx)
 
 
@@ -112,6 +122,7 @@ def _eval_node(
     adj_close_map: dict[str, pd.Series],
     indicator_cache: IndicatorCache,
 ) -> tuple[dict[str, float], list[str]]:
+    # 遞迴求值策略樹並歸一化權重，同時記錄當日實際採納的 active node IDs 供前端高亮追溯
     weights, ids = _eval_raw(node, idx, adj_close_map, indicator_cache)
     return _normalize(weights), ids
 

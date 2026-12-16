@@ -2,6 +2,8 @@ import React, { useState } from "react";
 import { Database, Download, Loader2, RefreshCw, Trash2, Upload } from "lucide-react";
 import { api } from "../api/client";
 import type { CacheMeta, RunSummaryRecord, StrategyPreset, StrategyRecord } from "../api/types";
+import { fmtPct } from "../utils/format";
+import { formatRunStrategies, formatRunWindow } from "../utils/runs";
 
 interface LibraryDataPageProps {
   tickers: CacheMeta[];
@@ -302,33 +304,51 @@ export const LibraryDataPage: React.FC<LibraryDataPageProps> = ({
               </tr>
             </thead>
             <tbody>
-              {runs.map((r) => (
-                <tr key={r.id} style={{ borderBottom: "1px solid var(--hairline)" }}>
-                  <td style={{ padding: "6px 8px", fontWeight: 600 }}>{r.title}</td>
-                  <td className="mono-num" style={{ padding: "6px 8px" }}>
-                    {r.start_date} → {r.end_date}
-                  </td>
-                  <td style={{ padding: "6px 8px", color: "var(--text-muted)" }}>{r.strategy_names.join(", ")}</td>
-                  <td style={{ padding: "6px 8px", textAlign: "right", display: "flex", justifyContent: "flex-end", gap: 6 }}>
-                    <button type="button" className="btn btn-sm" onClick={() => onLoadRun(r.id)}>
-                      Inspect
-                    </button>
-                    <a className="btn btn-sm" href={api.exportRunUrl(r.id, "csv")} style={{ textDecoration: "none" }}>
-                      <Download size={11} /> CSV
-                    </a>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={async () => {
-                        await api.deleteRun(r.id);
-                        await onRefreshAll();
-                      }}
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {runs.map((r) => {
+                const cagr = r.summary?.primary_metrics?.twr_cagr_nominal;
+                return (
+                  <tr key={r.id} style={{ borderBottom: "1px solid var(--hairline)" }}>
+                    <td style={{ padding: "6px 8px", fontWeight: 600 }}>
+                      <span>{r.title}</span>
+                      {typeof cagr === "number" && Number.isFinite(cagr) && (
+                        <span
+                          className="tag-pill mono-num"
+                          style={{
+                            marginLeft: 8,
+                            color: cagr >= 0 ? "var(--positive)" : "var(--negative)",
+                          }}
+                        >
+                          {fmtPct(cagr, 1, true)}
+                        </span>
+                      )}
+                    </td>
+                    <td className="mono-num" style={{ padding: "6px 8px" }}>
+                      {formatRunWindow(r)}
+                    </td>
+                    <td style={{ padding: "6px 8px", color: "var(--text-muted)" }}>
+                      {formatRunStrategies(r)}
+                    </td>
+                    <td style={{ padding: "6px 8px", textAlign: "right", display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                      <button type="button" className="btn btn-sm" onClick={() => onLoadRun(r.id)}>
+                        Inspect
+                      </button>
+                      <a className="btn btn-sm" href={api.exportRunUrl(r.id, "csv")} style={{ textDecoration: "none" }}>
+                        <Download size={11} /> CSV
+                      </a>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={async () => {
+                          await api.deleteRun(r.id);
+                          await onRefreshAll();
+                        }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}

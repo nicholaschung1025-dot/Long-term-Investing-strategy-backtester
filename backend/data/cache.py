@@ -22,6 +22,15 @@ from .provider import (
     normalize_equity_frame,
 )
 
+_MACRO_SPEC: dict[str, tuple[str, bool, int]] = {
+    "CPI_YOY": ("CPIAUCSL", True, 1),
+    "DTB3": ("DTB3", False, 0),
+    "DGS10": ("DGS10", False, 0),
+    "T10Y2Y": ("T10Y2Y", False, 0),
+    "FEDFUNDS": ("FEDFUNDS", False, 1),
+    "UNRATE": ("UNRATE", False, 1),
+}
+
 
 class AlignmentNotice(BaseModel):
     requested_start_date: str
@@ -149,6 +158,7 @@ class ParquetCacheManager:
         offline_only: bool = False,
         force_refresh: bool = False,
     ) -> pd.DataFrame:
+        # 讀取股票 Parquet 快取；若來源為使用者匯入 CSV 則鎖定不被線上刷新覆寫
         sym = symbol.strip().upper()
         path = self._equity_path(sym)
         meta = self.get_meta(sym)
@@ -270,7 +280,9 @@ def align_market_frame(
     cash_yield_mode: str,
     cache_mgr: ParquetCacheManager,
     offline_only: bool = False,
+    macro_series: list[str] | None = None,
 ) -> tuple[MarketFrame, AlignmentNotice]:
+    # 依所有策略標的之交集交易日對齊資料，保留有效起日之前 warmup_days 根 K 線以計算均線/波動率
     req_start_ts = pd.Timestamp(start_date)
     req_end_ts = pd.Timestamp(end_date)
     equity_symbols = sorted({s.strip().upper() for s in symbols if s.strip().upper() != CASH_SYMBOL})
@@ -295,7 +307,7 @@ def align_market_frame(
         )
 
     common_index = common_index.sort_values()
-    # Position of requested start_date in common_index
+    # 尋找請求起始日後（含）且具備足夠 warmup 的首個交易日索引
     pos_req_start = int(common_index.searchsorted(req_start_ts, side="left"))
     effective_start_idx = max(pos_req_start, warmup_days)
     if effective_start_idx >= len(common_index):
@@ -362,6 +374,25 @@ def align_market_frame(
     tbill_decimal = (raw_tbill / 100.0).reindex(raw_tbill.index.union(aligned_dates)).sort_values().ffill().bfill()
     tbill_aligned = tbill_decimal.reindex(aligned_dates).fillna(0.0).astype(float)
 
+    aligned_macro: dict[str, pd.Series] = {}
+    for req_name in macro_series or []:
+        if req_name not in _MACRO_SPEC:
+            raise ValueError(f"Unsupported macro series: {req_name}")
+        fred_id, is_yoy, lag_months = _MACRO_SPEC[req_name]
+        raw_s, fb_s = cache_mgr.get_macro(fred_id, offline_only=offline_only)
+        macro_fallback = macro_fallback or fb_s
+        raw_s = raw_s.sort_index().astype(float)
+        if is_yoy:
+            raw_s = ((raw_s / raw_s.shift(12)) - 1.0) * 100.0
+            raw_s = raw_s.dropna()
+        if lag_months > 0:
+            raw_s.index = raw_s.index + pd.DateOffset(months=lag_months)
+        raw_s = raw_s[~raw_s.index.duplicated(keep="last")].sort_index()
+        union_m = raw_s.index.union(aligned_dates).sort_values()
+        aligned_macro[req_name] = (
+            raw_s.reindex(union_m).ffill().bfill().reindex(aligned_dates).astype(float)
+        )
+
     notice_parts: list[str] = []
     if trimmed_start:
         notice_parts.append(
@@ -398,5 +429,6 @@ def align_market_frame(
         symbols=symbol_frames,
         cpi_index=cpi_series,
         tbill_rate=tbill_aligned,
+        macro_series=aligned_macro,
     )
     return frame, notice

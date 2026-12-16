@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Activity, Loader2, Play, Sparkles } from "lucide-react";
 import { api } from "../api/client";
 import type {
@@ -12,6 +12,7 @@ import type {
 } from "../api/types";
 import { MonteCarloChart } from "../components/charts/MonteCarloChart";
 import { SweepHeatmap } from "../components/charts/SweepHeatmap";
+import { CONFIG_SWEEP_CANDIDATES, extractSweepableAstPaths } from "../utils/astPaths";
 import { fmtCurrency } from "../utils/format";
 
 interface StressTestPageProps {
@@ -54,6 +55,9 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
   const [sweepError, setSweepError] = useState<string | null>(null);
   const [sweepResult, setSweepResult] = useState<SweepResult | null>(null);
   const [sweepMetricRendered, setSweepMetricRendered] = useState<SweepMetric>("sharpe_ratio");
+
+  const astCandidates = useMemo(() => extractSweepableAstPaths(tree), [tree]);
+  const allCandidates = useMemo(() => [...astCandidates, ...CONFIG_SWEEP_CANDIDATES], [astCandidates]);
 
   const runMc = async () => {
     setMcRunning(true);
@@ -354,8 +358,28 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
 
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 10 }}>
               <div style={{ padding: 10, border: "1px solid var(--hairline)", borderRadius: "var(--radius-sm)" }}>
-                <div className="section-kicker" style={{ marginBottom: 6 }}>
-                  Axis 1 (X)
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, marginBottom: 6 }}>
+                  <span className="section-kicker">Axis 1 (X)</span>
+                  <select
+                    aria-label="Axis 1 detected parameter"
+                    className="select"
+                    style={{ maxWidth: 210, height: 24, fontSize: 11.5 }}
+                    value=""
+                    onChange={(e) => {
+                      const picked = allCandidates[Number(e.target.value)];
+                      if (!picked) return;
+                      setAxis1Target(picked.target);
+                      setAxis1Path(picked.path);
+                      setAxis1ValuesText(picked.suggestedValues);
+                    }}
+                  >
+                    <option value="">Quick pick AST / Config...</option>
+                    {allCandidates.map((c, idx) => (
+                      <option key={`${c.target}:${c.path}`} value={idx}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
                   <select
@@ -386,12 +410,35 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
               </div>
 
               <div style={{ padding: 10, border: "1px solid var(--hairline)", borderRadius: "var(--radius-sm)" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, marginBottom: 6 }}>
                   <span className="section-kicker">Axis 2 (Y)</span>
-                  <label style={{ fontSize: 12, display: "inline-flex", alignItems: "center", gap: 4 }}>
-                    <input type="checkbox" checked={axis2Enabled} onChange={(e) => setAxis2Enabled(e.target.checked)} />
-                    Enable 2D / 3D
-                  </label>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <select
+                      aria-label="Axis 2 detected parameter"
+                      className="select"
+                      disabled={!axis2Enabled}
+                      style={{ maxWidth: 170, height: 24, fontSize: 11.5 }}
+                      value=""
+                      onChange={(e) => {
+                        const picked = allCandidates[Number(e.target.value)];
+                        if (!picked) return;
+                        setAxis2Target(picked.target);
+                        setAxis2Path(picked.path);
+                        setAxis2ValuesText(picked.suggestedValues);
+                      }}
+                    >
+                      <option value="">Quick pick...</option>
+                      {allCandidates.map((c, idx) => (
+                        <option key={`${c.target}:${c.path}`} value={idx}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                    <label style={{ fontSize: 12, display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <input type="checkbox" checked={axis2Enabled} onChange={(e) => setAxis2Enabled(e.target.checked)} />
+                      2D / 3D
+                    </label>
+                  </div>
                 </div>
                 <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
                   <select

@@ -363,3 +363,41 @@ textarea {
     grid-template-columns: 1fr;
   }
 }
+
+/* Print / Tear Sheet */
+.print-only {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: portrait;
+    margin: 12mm;
+  }
+
+  html,
+  body,
+  #root {
+    background: #ffffff !important;
+    color: #181816 !important;
+    min-height: auto !important;
+  }
+
+  body::before,
+  body::after {
+    display: none !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .workbench-split {
+    display: block !important;
+    min-height: auto !important;
+  }
+}

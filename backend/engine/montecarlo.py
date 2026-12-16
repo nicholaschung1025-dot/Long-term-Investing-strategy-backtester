@@ -66,6 +66,7 @@ def _monthly_factors(daily: np.ndarray, steps: int) -> np.ndarray:
 
 
 def _bootstrap_indices(rng: np.random.Generator, n_obs: int, blocks: int, size: int, block: int) -> np.ndarray:
+    # 以相同的 block indices 同步抽樣每日策略報酬、CPI 通膨與參考標的報酬，保留三者同期相關性
     starts = rng.integers(0, n_obs, size=(size, blocks))
     offsets = np.arange(block)
     return (starts[:, :, None] + offsets) % n_obs
@@ -237,6 +238,7 @@ def run_monte_carlo(
             nominal_years[:, slot] = nav
             real_years[:, slot] = nav / cpi_level
 
+    # 逐月累積資產路徑並追蹤破產年份與每年期末名目／實質百分位數
     years = list(range(req.horizon_years + 1))
     percentile_nominal = {
         key: np.percentile(nominal_years, q, axis=0).tolist()

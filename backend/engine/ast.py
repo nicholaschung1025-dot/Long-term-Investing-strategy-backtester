@@ -18,6 +18,10 @@ IndicatorType = Literal[
     "price", "sma", "ema", "cum_return", "rsi", "drawdown", "volatility"
 ]
 
+MacroSeriesType = Literal[
+    "CPI_YOY", "DTB3", "DGS10", "T10Y2Y", "FEDFUNDS", "UNRATE"
+]
+
 _WEIGHT_EPSILON = 1e-6
 
 
@@ -59,7 +63,21 @@ class IndicatorOperand(_Node):
         return self
 
 
-Operand = Annotated[ConstantOperand | IndicatorOperand, Field(discriminator="kind")]
+class MacroOperand(_Node):
+    kind: Literal["macro"] = "macro"
+    series: MacroSeriesType
+    window: int | None = None
+
+    @model_validator(mode="after")
+    def _check_window(self) -> MacroOperand:
+        if self.window is not None and self.window < 1:
+            raise ValueError("window must be >= 1 when provided")
+        return self
+
+
+Operand = Annotated[
+    ConstantOperand | IndicatorOperand | MacroOperand, Field(discriminator="kind")
+]
 
 
 class Condition(_Node):
@@ -121,6 +139,7 @@ StrategyNode = Annotated[
     AssetNode | WeightNode | IfElseNode | FilterRankNode,
     Field(discriminator="type"),
 ]
+# 策略 AST 核心：4 種可組合節點 (Asset / Weight / IfElse / FilterRank) 均禁止未定義欄位 extra="forbid"
 
 _TREE_ADAPTER = TypeAdapter(StrategyNode)
 
@@ -133,6 +152,7 @@ class ValidationResult(_Node):
     symbols: list[str]
     max_warmup_days: int
     warnings: list[str]
+    macro_series: list[str] = Field(default_factory=list)
 
 
 class _WalkContext:
@@ -141,9 +161,13 @@ class _WalkContext:
         self.ids: set[str] = set()
         self.warnings: list[str] = []
         self.max_warmup_days = 0
+        self.macro_series: set[str] = set()
 
     def add_symbol(self, symbol: str) -> None:
         self.symbols.add(symbol)
+
+    def add_macro(self, series: str) -> None:
+        self.macro_series.add(series)
 
     def assign_id(self, node_id: str | None, fallback: str) -> str:
         resolved = node_id.strip() if node_id and node_id.strip() else fallback
@@ -156,9 +180,14 @@ class _WalkContext:
         self.max_warmup_days = max(self.max_warmup_days, days)
 
 
-def _operand_warmup(operand: ConstantOperand | IndicatorOperand) -> int:
+def _operand_warmup(
+    operand: ConstantOperand | IndicatorOperand | MacroOperand,
+) -> int:
+    # 計算各技術指標所需的歷史暖身天數（例如 SMA(200) -> 200 天，RSI 預設 14 天）
     if isinstance(operand, ConstantOperand):
         return 0
+    if isinstance(operand, MacroOperand):
+        return operand.window or 0
     if operand.indicator == "price":
         return 0
     if operand.indicator == "rsi":
@@ -168,9 +197,14 @@ def _operand_warmup(operand: ConstantOperand | IndicatorOperand) -> int:
     return operand.window or 0
 
 
-def _visit_operand(operand: ConstantOperand | IndicatorOperand, ctx: _WalkContext) -> None:
+def _visit_operand(
+    operand: ConstantOperand | IndicatorOperand | MacroOperand, ctx: _WalkContext
+) -> None:
     if isinstance(operand, IndicatorOperand):
         ctx.add_symbol(operand.symbol)
+        ctx.bump_warmup(_operand_warmup(operand))
+    elif isinstance(operand, MacroOperand):
+        ctx.add_macro(operand.series)
         ctx.bump_warmup(_operand_warmup(operand))
 
 
@@ -248,6 +282,7 @@ def validate_strategy_tree(node: dict | StrategyNode) -> ValidationResult:
         symbols=sorted(ctx.symbols),
         max_warmup_days=ctx.max_warmup_days,
         warnings=ctx.warnings,
+        macro_series=sorted(ctx.macro_series),
     )
 
 

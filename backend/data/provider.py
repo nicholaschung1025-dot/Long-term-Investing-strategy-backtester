@@ -55,6 +55,7 @@ def normalize_equity_frame(frame: pd.DataFrame | None) -> pd.DataFrame:
     if "Close" not in df.columns:
         raise ValueError("Equity frame is missing a 'Close' column")
 
+    # 確保所有股價欄位為升冪、去重、無時區 (tz-naive) 的標準契約，缺失價格補 Close、缺股利補 0
     df.index = _to_naive_datetime_index(df.index)
     df["Close"] = pd.to_numeric(df["Close"], errors="coerce")
     df = df[df["Close"].notna()]
@@ -131,6 +132,7 @@ class FredProvider:
         self.timeout = timeout
 
     def fetch_series(self, series_id: str) -> tuple[pd.Series, str]:
+        # 優先向 FRED 下載最新總經 CSV；遇網路異常或離線環境自動退回 data_cache/bundled 本機備援檔
         url = _FRED_CSV_URL.format(series_id=series_id)
         try:
             response = httpx.get(url, timeout=self.timeout)
@@ -255,6 +257,7 @@ class CsvImportProvider:
         for col in ("Volume", "Dividends", "Stock Splits"):
             frame[col] = frame[col].fillna(0.0)
 
+        # 若匯入 CSV 未提供 Adj Close，以收盤價、現金股利與拆股比例由後往前反推總報酬還原價
         if frame["Adj Close"].isna().all():
             frame["Adj Close"] = self._reconstruct_adj_close(frame)
         else:

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { MetricsSummary, SimulationResult } from "../api/types";
-import { downsampleIndices, fmtCurrency, fmtNum, fmtPct } from "../utils/format";
+import { downsampleIndices, fmtCurrency, fmtNum, fmtPct, fmtVarianceUsd } from "../utils/format";
 
 function useRollingNumber(target: number | null | undefined, durationMs = 360): number | null {
   const [val, setVal] = useState<number | null>(target ?? null);
@@ -93,6 +93,7 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
   const animXirr = useRollingNumber(xirrTarget);
   const animMdd = useRollingNumber(metrics.max_drawdown);
   const animSharpe = useRollingNumber(metrics.sharpe_ratio);
+  const animPnlVar = useRollingNumber(metrics.daily_pnl_variance ?? 0);
 
   const navSeries = simulation
     ? inflationAdjusted
@@ -118,16 +119,19 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
     <div
       style={{
         display: "grid",
-        gridTemplateColumns:
-          survPct !== null
-            ? "repeat(auto-fit, minmax(175px, 1fr))"
-            : "repeat(auto-fit, minmax(185px, 1fr))",
-        borderBottom: "1px solid var(--hairline)",
+        gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
         background: "var(--bg-surface-elevated)",
       }}
     >
       {/* 1. Ending Value */}
-      <div className="kpi-cell" style={{ padding: "12px 16px", borderRight: "1px solid var(--hairline)" }}>
+      <div
+        className="kpi-cell"
+        style={{
+          padding: "12px 16px",
+          borderRight: "1px solid var(--hairline)",
+          borderBottom: "1px solid var(--hairline)",
+        }}
+      >
         <div className="section-kicker" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <span>Ending Value ({inflationAdjusted ? "Real" : "Nominal"})</span>
         </div>
@@ -145,7 +149,14 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
       </div>
 
       {/* 2. TWR CAGR */}
-      <div className="kpi-cell" style={{ padding: "12px 16px", borderRight: "1px solid var(--hairline)" }}>
+      <div
+        className="kpi-cell"
+        style={{
+          padding: "12px 16px",
+          borderRight: "1px solid var(--hairline)",
+          borderBottom: "1px solid var(--hairline)",
+        }}
+      >
         <div className="section-kicker">TWR CAGR ({inflationAdjusted ? "Real" : "Nominal"})</div>
         <div
           className="mono-num"
@@ -164,7 +175,14 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
       </div>
 
       {/* 3. XIRR */}
-      <div className="kpi-cell" style={{ padding: "12px 16px", borderRight: "1px solid var(--hairline)" }}>
+      <div
+        className="kpi-cell"
+        style={{
+          padding: "12px 16px",
+          borderRight: "1px solid var(--hairline)",
+          borderBottom: "1px solid var(--hairline)",
+        }}
+      >
         <div className="section-kicker">Money-Weighted XIRR</div>
         <div className="mono-num" style={{ fontSize: 20, fontWeight: 600, marginTop: 4 }}>
           {fmtPct(animXirr, 2, true)}
@@ -175,7 +193,14 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
       </div>
 
       {/* 4. Max Drawdown */}
-      <div className="kpi-cell" style={{ padding: "12px 16px", borderRight: "1px solid var(--hairline)" }}>
+      <div
+        className="kpi-cell"
+        style={{
+          padding: "12px 16px",
+          borderRight: "1px solid var(--hairline)",
+          borderBottom: "1px solid var(--hairline)",
+        }}
+      >
         <div className="section-kicker">Max Drawdown</div>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginTop: 4, gap: 8 }}>
           <div>
@@ -195,7 +220,8 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
         className="kpi-cell"
         style={{
           padding: "12px 16px",
-          borderRight: survPct !== null ? "1px solid var(--hairline)" : "none",
+          borderRight: "1px solid var(--hairline)",
+          borderBottom: "1px solid var(--hairline)",
         }}
       >
         <div className="section-kicker">Sharpe · Sortino · Turnover</div>
@@ -207,9 +233,37 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
         </div>
       </div>
 
-      {/* 6. Optional FIRE Survival Rate Ring */}
+      {/* 6. Variance of Daily P/L & Tail Risk */}
+      <div
+        className="kpi-cell"
+        style={{
+          padding: "12px 16px",
+          borderRight: "1px solid var(--hairline)",
+          borderBottom: "1px solid var(--hairline)",
+        }}
+        title={`Exact Daily P/L Variance: ${(metrics.daily_pnl_variance ?? 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} USD² | Daily Ret Var: ${((metrics.daily_return_variance ?? 0) * 10000).toFixed(4)} bps² | CVaR 95%: ${fmtPct(metrics.cvar_95 ?? 0, 2)} | Skewness: ${metrics.return_skewness !== null && metrics.return_skewness !== undefined ? metrics.return_skewness.toFixed(2) : "—"}`}
+      >
+        <div className="section-kicker">P/L Variance · CVaR 95%</div>
+        <div className="mono-num" style={{ fontSize: 20, fontWeight: 600, marginTop: 4 }}>
+          {fmtVarianceUsd(animPnlVar)}
+        </div>
+        <div className="mono-num" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
+          Daily σ ±{fmtCurrency(metrics.daily_pnl_std ?? 0)} · CVaR95 {fmtPct(metrics.cvar_95 ?? 0, 2)}
+        </div>
+      </div>
+
+      {/* 7. Optional FIRE Survival Rate Ring */}
       {survPct !== null && (
-        <div className="kpi-cell" style={{ padding: "12px 16px", display: "flex", alignItems: "center", gap: 12 }}>
+        <div
+          className="kpi-cell"
+          style={{
+            padding: "12px 16px",
+            borderBottom: "1px solid var(--hairline)",
+            display: "flex",
+            alignItems: "center",
+            gap: 12,
+          }}
+        >
           <svg width={44} height={44} viewBox="0 0 44 44" aria-label={`Survival Rate ${survPct}%`}>
             <circle cx={22} cy={22} r={ringR} fill="none" stroke="var(--hairline)" strokeWidth={3.5} />
             <circle

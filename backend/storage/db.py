@@ -52,6 +52,17 @@ class RunSummaryRecord(BaseModel):
     created_at: str
 
 
+class RunDetailRecord(BaseModel):
+    id: str
+    run_type: str
+    strategy_id: str | None = None
+    title: str
+    request: dict[str, Any]
+    summary: dict[str, Any]
+    result: dict[str, Any]
+    created_at: str
+
+
 class Database:
     """Thread-safe local SQLite storage with gzipped JSON run blobs."""
 
@@ -367,7 +378,9 @@ class Database:
         summary_dict: dict[str, Any],
         full_result_dict: dict[str, Any],
         strategy_id: str | None = None,
+        max_snapshots: int = 50,
     ) -> RunSummaryRecord:
+        # 完整回測結果以 gzip 壓縮寫入磁碟，資料庫僅存索引與摘要，並依 max_snapshots 自動清理舊檔
         run_id = str(uuid.uuid4())
         now = _now_iso()
         blob_path = self.runs_dir / f"{run_id}.json.gz"
@@ -392,6 +405,20 @@ class Database:
                     now,
                 ),
             )
+            if max_snapshots > 0:
+                stale_rows = conn.execute(
+                    """
+                    SELECT id, result_blob_path FROM backtest_runs
+                    ORDER BY created_at DESC, rowid DESC
+                    LIMIT -1 OFFSET ?
+                    """,
+                    (max_snapshots,),
+                ).fetchall()
+                for stale in stale_rows:
+                    conn.execute("DELETE FROM backtest_runs WHERE id = ?", (stale["id"],))
+                    stale_path_str = stale["result_blob_path"]
+                    if stale_path_str:
+                        Path(stale_path_str).unlink(missing_ok=True)
         return RunSummaryRecord(
             id=run_id,
             run_type=run_type,
@@ -421,6 +448,7 @@ class Database:
         ]
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
+        # 讀取單筆快照中繼資料並解壓縮 .json.gz 回傳外層 RunDetailRecord 結構
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM backtest_runs WHERE id = ?", (run_id,)

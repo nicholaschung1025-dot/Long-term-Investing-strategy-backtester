@@ -18,6 +18,8 @@ from .routes_backtest import router as backtest_router
 from .routes_data import AppContext, router as data_router
 from .routes_strategies import router as strategies_router
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
 
 def create_app(
     data_dir: Path | None = None,
@@ -26,14 +28,16 @@ def create_app(
     offline_only: bool = False,
     frontend_dist: Path | None = None,
 ) -> FastAPI:
-    root = Path(data_dir) if data_dir is not None else Path("data_cache")
+    # 以專案根目錄錨定預設快取與前端靜態路徑，避免從其他工作目錄啟動時找不到檔案
+    root = Path(data_dir) if data_dir is not None else PROJECT_ROOT / "data_cache"
     root.mkdir(parents=True, exist_ok=True)
 
+    # 初始化 SQLite 資料庫與 Parquet 市場／總經快取管理器
     db = Database(root / "backtester.db", root / "runs")
     cache_mgr = ParquetCacheManager(
         root,
         provider or YFinanceProvider(),
-        fred or FredProvider(bundled_dir=Path("data_cache/bundled")),
+        fred or FredProvider(bundled_dir=PROJECT_ROOT / "data_cache" / "bundled"),
         meta_reader=db.get_cache_meta,
         meta_writer=db.upsert_cache_meta,
         meta_lister=db.list_cache_meta,
@@ -64,11 +68,13 @@ def create_app(
             "presets_count": len(get_builtin_presets()),
         }
 
+    # 掛載資料、策略與回測 API 路由
     app.include_router(data_router)
     app.include_router(strategies_router)
     app.include_router(backtest_router)
 
-    dist = Path(frontend_dist) if frontend_dist is not None else Path("frontend/dist")
+    # 若 frontend/dist 已編譯完成，掛載靜態資源並設定 SPA fallback 路由
+    dist = Path(frontend_dist) if frontend_dist is not None else PROJECT_ROOT / "frontend" / "dist"
     if dist.exists() and (dist / "index.html").exists():
         assets_dir = dist / "assets"
         if assets_dir.exists():

@@ -1,16 +1,22 @@
 import React, { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Braces,
   Check,
+  CheckCircle2,
   Code2,
   GitBranch,
   GripVertical,
+  List,
   Plus,
+  Redo2,
   Sparkles,
   Trash2,
+  Undo2,
 } from "lucide-react";
+import { api } from "../api/client";
 import type {
   AssetNode,
   Combinator,
@@ -19,8 +25,10 @@ import type {
   FilterRankNode,
   IfElseNode,
   IndicatorKind,
+  MacroSeriesId,
   Operand,
   StrategyNode,
+  ValidateStrategyResponse,
   WeightNode,
 } from "../api/types";
 
@@ -30,6 +38,37 @@ interface StrategyTreeEditorProps {
   hoveredDate: string | null;
   activeNodeIds: Set<string>;
   activeBranchLabel: string | null;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  availableSymbols?: string[];
+}
+
+function collectTreeAssetSymbols(node: StrategyNode): string[] {
+  const seen = new Set<string>();
+  const walk = (cur: StrategyNode) => {
+    if (cur.type === "asset") {
+      const sym = cur.symbol.trim().toUpperCase();
+      if (sym) seen.add(sym);
+      return;
+    }
+    if (cur.type === "weight") {
+      cur.children.forEach(walk);
+      return;
+    }
+    if (cur.type === "if_else") {
+      walk(cur.then_branch);
+      walk(cur.else_branch);
+      return;
+    }
+    cur.candidates.forEach((c) => {
+      const sym = c.symbol.trim().toUpperCase();
+      if (sym) seen.add(sym);
+    });
+  };
+  walk(node);
+  return Array.from(seen);
 }
 
 let uidSeq = 1;
@@ -122,30 +161,77 @@ const INDICATOR_OPTIONS: { value: IndicatorKind; label: string; needsWindow: boo
   { value: "volatility", label: "Volatility", needsWindow: true },
 ];
 
+const MACRO_OPTIONS: { value: MacroSeriesId; label: string }[] = [
+  { value: "CPI_YOY", label: "CPI YoY Inflation (%)" },
+  { value: "DTB3", label: "3M T-Bill — DTB3 (%)" },
+  { value: "DGS10", label: "10Y Treasury — DGS10 (%)" },
+  { value: "T10Y2Y", label: "10Y-2Y Spread — T10Y2Y (%)" },
+  { value: "FEDFUNDS", label: "Fed Funds Rate (%)" },
+  { value: "UNRATE", label: "Unemployment — UNRATE (%)" },
+];
+
+const MARKET_PROXY_OPTIONS: { symbol: string; label: string }[] = [
+  { symbol: "SPY", label: "SPY — S&P 500" },
+  { symbol: "QQQ", label: "QQQ — Nasdaq 100" },
+  { symbol: "VTI", label: "VTI — Total US Market" },
+  { symbol: "TLT", label: "TLT — 20Y+ Treasury" },
+  { symbol: "IEF", label: "IEF — 7-10Y Treasury" },
+  { symbol: "TIP", label: "TIP — TIPS Inflation Bond" },
+  { symbol: "GLD", label: "GLD — Gold" },
+  { symbol: "SHY", label: "SHY — 1-3Y Treasury" },
+  { symbol: "AGG", label: "AGG — US Aggregate Bond" },
+  { symbol: "^VIX", label: "^VIX — CBOE Volatility" },
+  { symbol: "^TNX", label: "^TNX — 10Y Yield Index" },
+  { symbol: "^IRX", label: "^IRX — 13W T-Bill Index" },
+];
+
 const OperandEditor: React.FC<{
   operand: Operand;
   onChange: (next: Operand) => void;
-}> = ({ operand, onChange }) => {
+  strategySymbols: string[];
+  cachedSymbols: string[];
+}> = ({ operand, onChange, strategySymbols, cachedSymbols }) => {
   const indMeta =
     operand.kind === "indicator"
       ? INDICATOR_OPTIONS.find((o) => o.value === operand.indicator)
       : null;
 
+  const currentSymbol = operand.kind === "indicator" ? operand.symbol.trim().toUpperCase() : "";
+  const strategySet = new Set(strategySymbols);
+  const proxyOptions = MARKET_PROXY_OPTIONS.filter((o) => !strategySet.has(o.symbol));
+  const proxySet = new Set(MARKET_PROXY_OPTIONS.map((o) => o.symbol));
+  const extraCached = Array.from(
+    new Set(
+      cachedSymbols
+        .map((s) => s.trim().toUpperCase())
+        .filter((s) => s && !strategySet.has(s) && !proxySet.has(s)),
+    ),
+  );
+  const knownSymbols = new Set([...strategySymbols, ...MARKET_PROXY_OPTIONS.map((o) => o.symbol), ...extraCached]);
+  const [customMode, setCustomMode] = useState<boolean>(
+    () => Boolean(currentSymbol && !knownSymbols.has(currentSymbol)),
+  );
+  const showCustomInput = customMode || (currentSymbol !== "" && !knownSymbols.has(currentSymbol));
+
   return (
     <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
       <select
+        aria-label="Operand Kind"
         className="select"
         style={{ height: 26, fontSize: 11.5 }}
         value={operand.kind}
         onChange={(e) => {
           if (e.target.value === "constant") {
             onChange({ kind: "constant", value: 0 });
+          } else if (e.target.value === "macro") {
+            onChange({ kind: "macro", series: "CPI_YOY", window: null });
           } else {
             onChange({ kind: "indicator", symbol: "SPY", indicator: "sma", window: 200 });
           }
         }}
       >
         <option value="indicator">Indicator</option>
+        <option value="macro">Macro (FRED)</option>
         <option value="constant">Constant</option>
       </select>
 
@@ -158,16 +244,121 @@ const OperandEditor: React.FC<{
           value={operand.value}
           onChange={(e) => onChange({ kind: "constant", value: Number(e.target.value) || 0 })}
         />
+      ) : operand.kind === "macro" ? (
+        <>
+          <select
+            aria-label="Macro Series"
+            className="select"
+            style={{ height: 26, fontSize: 11.5, maxWidth: 185 }}
+            value={operand.series}
+            onChange={(e) =>
+              onChange({
+                kind: "macro",
+                series: e.target.value as MacroSeriesId,
+                window: operand.window ?? null,
+              })
+            }
+          >
+            {MACRO_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          <input
+            type="number"
+            min={1}
+            className="input mono-num"
+            style={{ width: 58, height: 26, fontSize: 11.5 }}
+            value={operand.window ?? ""}
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              onChange({
+                kind: "macro",
+                series: operand.series,
+                window: raw === "" ? null : Math.max(1, Number(raw) || 1),
+              });
+            }}
+            placeholder="Raw"
+            title="Optional SMA window in trading days (blank = latest published value)"
+          />
+        </>
       ) : (
         <>
-          <input
-            type="text"
-            className="input mono-num"
-            style={{ width: 58, height: 26, fontSize: 11.5, textTransform: "uppercase" }}
-            value={operand.symbol}
-            onChange={(e) => onChange({ ...operand, symbol: e.target.value.toUpperCase() })}
-            placeholder="SPY"
-          />
+          {showCustomInput ? (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+              <input
+                aria-label="Custom Indicator Symbol"
+                type="text"
+                className="input mono-num"
+                style={{ width: 74, height: 26, fontSize: 11.5, textTransform: "uppercase" }}
+                value={operand.symbol}
+                onChange={(e) => onChange({ ...operand, symbol: e.target.value.toUpperCase() })}
+                placeholder="^VIX"
+              />
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ padding: "0 4px", height: 26 }}
+                title="Back to preset & cached tickers dropdown"
+                onClick={() => {
+                  setCustomMode(false);
+                  if (!knownSymbols.has(currentSymbol)) {
+                    onChange({ ...operand, symbol: strategySymbols[0] || "SPY" });
+                  }
+                }}
+              >
+                <List size={12} />
+              </button>
+            </div>
+          ) : (
+            <select
+              aria-label="Indicator Symbol"
+              className="select mono-num"
+              style={{ height: 26, fontSize: 11.5, maxWidth: 185 }}
+              value={knownSymbols.has(currentSymbol) ? currentSymbol : "SPY"}
+              onChange={(e) => {
+                if (e.target.value === "__CUSTOM__") {
+                  setCustomMode(true);
+                  return;
+                }
+                setCustomMode(false);
+                onChange({ ...operand, symbol: e.target.value });
+              }}
+            >
+              {strategySymbols.length > 0 && (
+                <optgroup label="Strategy Assets">
+                  {strategySymbols.map((sym) => {
+                    const match = MARKET_PROXY_OPTIONS.find((o) => o.symbol === sym);
+                    return (
+                      <option key={sym} value={sym}>
+                        {match ? match.label : sym}
+                      </option>
+                    );
+                  })}
+                </optgroup>
+              )}
+              {proxyOptions.length > 0 && (
+                <optgroup label="Market Proxies & Yahoo Indices">
+                  {proxyOptions.map((o) => (
+                    <option key={o.symbol} value={o.symbol}>
+                      {o.label}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {extraCached.length > 0 && (
+                <optgroup label="Cached / CSV Symbols">
+                  {extraCached.map((sym) => (
+                    <option key={sym} value={sym}>
+                      {sym}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              <option value="__CUSTOM__">Custom ticker...</option>
+            </select>
+          )}
           <select
             className="select"
             style={{ height: 26, fontSize: 11.5 }}
@@ -221,6 +412,8 @@ interface NodeBlockProps {
   activeNodeIds: Set<string>;
   hoveredDate: string | null;
   labelBadge?: string;
+  strategySymbols: string[];
+  cachedSymbols: string[];
 }
 
 const NodeBlock: React.FC<NodeBlockProps> = ({
@@ -233,6 +426,8 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
   activeNodeIds,
   hoveredDate,
   labelBadge,
+  strategySymbols,
+  cachedSymbols,
 }) => {
   const isLit = Boolean(hoveredDate && node.id && activeNodeIds.has(node.id));
   const [dragIdx, setDragIdx] = useState<number | null>(null);
@@ -460,6 +655,8 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
                   depth={depth + 1}
                   hoveredDate={hoveredDate}
                   activeNodeIds={activeNodeIds}
+                  strategySymbols={strategySymbols}
+                  cachedSymbols={cachedSymbols}
                   onChange={(updated) => {
                     const nextChildren = [...node.children];
                     nextChildren[idx] = updated;
@@ -570,6 +767,8 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
             >
               <OperandEditor
                 operand={cond.left}
+                strategySymbols={strategySymbols}
+                cachedSymbols={cachedSymbols}
                 onChange={(left) => {
                   const nextConds = [...node.conditions];
                   nextConds[idx] = { ...cond, left };
@@ -593,6 +792,8 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
               </select>
               <OperandEditor
                 operand={cond.right}
+                strategySymbols={strategySymbols}
+                cachedSymbols={cachedSymbols}
                 onChange={(right) => {
                   const nextConds = [...node.conditions];
                   nextConds[idx] = { ...cond, right };
@@ -639,6 +840,8 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
             labelBadge="THEN"
             hoveredDate={hoveredDate}
             activeNodeIds={activeNodeIds}
+            strategySymbols={strategySymbols}
+            cachedSymbols={cachedSymbols}
             onChange={(then_branch) => onChange({ ...node, then_branch })}
           />
           <NodeBlock
@@ -647,6 +850,8 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
             labelBadge="ELSE"
             hoveredDate={hoveredDate}
             activeNodeIds={activeNodeIds}
+            strategySymbols={strategySymbols}
+            cachedSymbols={cachedSymbols}
             onChange={(else_branch) => onChange({ ...node, else_branch })}
           />
         </div>
@@ -750,10 +955,18 @@ export const StrategyTreeEditor: React.FC<StrategyTreeEditorProps> = ({
   hoveredDate,
   activeNodeIds,
   activeBranchLabel,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
+  availableSymbols = [],
 }) => {
+  const strategySymbols = React.useMemo(() => collectTreeAssetSymbols(tree), [tree]);
   const [mode, setMode] = useState<"visual" | "json">("visual");
   const [jsonText, setJsonText] = useState<string>(() => JSON.stringify(tree, null, 2));
   const [jsonErr, setJsonErr] = useState<string | null>(null);
+  const [valInfo, setValInfo] = useState<ValidateStrategyResponse | null>(null);
+  const [valErr, setValErr] = useState<string | null>(null);
 
   useEffect(() => {
     if (mode === "visual") {
@@ -761,6 +974,28 @@ export const StrategyTreeEditor: React.FC<StrategyTreeEditorProps> = ({
       setJsonErr(null);
     }
   }, [tree, mode]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void api
+        .validateStrategy(tree)
+        .then((res) => {
+          if (cancelled) return;
+          setValInfo(res);
+          setValErr(null);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setValErr(err instanceof Error ? err.message : "Invalid strategy tree");
+          setValInfo(null);
+        });
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [tree]);
 
   const applyJson = () => {
     try {
@@ -785,7 +1020,7 @@ export const StrategyTreeEditor: React.FC<StrategyTreeEditorProps> = ({
           alignItems: "center",
           justifyContent: "space-between",
           gap: 8,
-          marginBottom: 10,
+          marginBottom: 8,
         }}
       >
         <div>
@@ -797,28 +1032,92 @@ export const StrategyTreeEditor: React.FC<StrategyTreeEditorProps> = ({
           )}
         </div>
 
-        <div className="segmented">
-          <button
-            type="button"
-            className={mode === "visual" ? "active" : ""}
-            onClick={() => setMode("visual")}
-          >
-            <Braces size={11} style={{ marginRight: 4, verticalAlign: "text-bottom" }} />
-            Visual
-          </button>
-          <button
-            type="button"
-            className={mode === "json" ? "active" : ""}
-            onClick={() => {
-              setJsonText(JSON.stringify(tree, null, 2));
-              setMode("json");
-            }}
-          >
-            <Code2 size={11} style={{ marginRight: 4, verticalAlign: "text-bottom" }} />
-            JSON
-          </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          {onUndo && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={!canUndo}
+              onClick={onUndo}
+              title="Undo tree edit"
+              aria-label="Undo tree edit"
+            >
+              <Undo2 size={12} />
+            </button>
+          )}
+          {onRedo && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={!canRedo}
+              onClick={onRedo}
+              title="Redo tree edit"
+              aria-label="Redo tree edit"
+            >
+              <Redo2 size={12} />
+            </button>
+          )}
+          <div className="segmented">
+            <button
+              type="button"
+              className={mode === "visual" ? "active" : ""}
+              onClick={() => setMode("visual")}
+            >
+              <Braces size={11} style={{ marginRight: 4, verticalAlign: "text-bottom" }} />
+              Visual
+            </button>
+            <button
+              type="button"
+              className={mode === "json" ? "active" : ""}
+              onClick={() => {
+                setJsonText(JSON.stringify(tree, null, 2));
+                setMode("json");
+              }}
+            >
+              <Code2 size={11} style={{ marginRight: 4, verticalAlign: "text-bottom" }} />
+              JSON
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* Live AST Validation Status */}
+      {valErr ? (
+        <div
+          className="tag-pill danger"
+          style={{ width: "100%", justifyContent: "flex-start", marginBottom: 8, fontSize: 11.5 }}
+        >
+          <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+          <span>{valErr}</span>
+        </div>
+      ) : valInfo ? (
+        <div
+          className="mono-num"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            flexWrap: "wrap",
+            fontSize: 11,
+            color: valInfo.warnings.length ? "var(--warning)" : "var(--text-muted)",
+            marginBottom: 8,
+          }}
+        >
+          <CheckCircle2 size={12} color={valInfo.warnings.length ? "var(--warning)" : "var(--positive)"} />
+          <span>
+            {valInfo.symbols.join(", ")}
+            {valInfo.macro_series && valInfo.macro_series.length > 0
+              ? ` · Macro: ${valInfo.macro_series.join(", ")}`
+              : ""}{" "}
+            · {valInfo.max_warmup_days}d warmup
+          </span>
+          {valInfo.warnings.map((w, i) => (
+            <span key={i} style={{ color: "var(--warning)" }}>
+              · {w}
+            </span>
+          ))}
+        </div>
+      ) : null}
 
       {mode === "visual" ? (
         <NodeBlock
@@ -827,6 +1126,8 @@ export const StrategyTreeEditor: React.FC<StrategyTreeEditorProps> = ({
           onChange={onChange}
           hoveredDate={hoveredDate}
           activeNodeIds={activeNodeIds}
+          strategySymbols={strategySymbols}
+          cachedSymbols={availableSymbols}
         />
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
