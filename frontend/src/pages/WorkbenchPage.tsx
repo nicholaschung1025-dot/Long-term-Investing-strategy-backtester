@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { motion } from "framer-motion";
 import { Printer, Save } from "lucide-react";
 import type {
   BacktestConfig,
@@ -281,9 +282,25 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                     key={key}
                     type="button"
                     className={subTab === key ? "active" : ""}
+                    style={{ position: "relative" }}
                     onClick={() => setSubTab(key)}
                   >
-                    {label}
+                    <span style={{ position: "relative", zIndex: 1 }}>{label}</span>
+                    {subTab === key && (
+                      <motion.span
+                        layoutId="workbench-subtab-indicator"
+                        transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                        style={{
+                          position: "absolute",
+                          left: 0,
+                          right: 0,
+                          bottom: -1,
+                          height: 2,
+                          background: "var(--accent)",
+                          pointerEvents: "none",
+                        }}
+                      />
+                    )}
                   </button>
                 ))}
               </div>
@@ -298,16 +315,60 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                   <button
                     type="button"
                     className={!inflationAdjusted ? "active" : ""}
+                    style={{ position: "relative" }}
                     onClick={() => setInflationAdjusted(false)}
                   >
-                    Nominal
+                    <span
+                      style={{
+                        position: "relative",
+                        zIndex: 1,
+                        color: !inflationAdjusted ? "var(--on-accent)" : undefined,
+                      }}
+                    >
+                      Nominal
+                    </span>
+                    {!inflationAdjusted && (
+                      <motion.span
+                        layoutId="workbench-nominal-real"
+                        transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          borderRadius: "var(--radius-sm)",
+                          background: "var(--accent)",
+                          pointerEvents: "none",
+                        }}
+                      />
+                    )}
                   </button>
                   <button
                     type="button"
                     className={inflationAdjusted ? "active" : ""}
+                    style={{ position: "relative" }}
                     onClick={() => setInflationAdjusted(true)}
                   >
-                    Real (CPI)
+                    <span
+                      style={{
+                        position: "relative",
+                        zIndex: 1,
+                        color: inflationAdjusted ? "var(--on-accent)" : undefined,
+                      }}
+                    >
+                      Real (CPI)
+                    </span>
+                    {inflationAdjusted && (
+                      <motion.span
+                        layoutId="workbench-nominal-real"
+                        transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          borderRadius: "var(--radius-sm)",
+                          background: "var(--accent)",
+                          pointerEvents: "none",
+                        }}
+                      />
+                    )}
                   </button>
                 </div>
                 {subTab === "equity" && (
@@ -315,16 +376,60 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                     <button
                       type="button"
                       className={!logScale ? "active" : ""}
+                      style={{ position: "relative" }}
                       onClick={() => setLogScale(false)}
                     >
-                      Linear
+                      <span
+                        style={{
+                          position: "relative",
+                          zIndex: 1,
+                          color: !logScale ? "var(--on-accent)" : undefined,
+                        }}
+                      >
+                        Linear
+                      </span>
+                      {!logScale && (
+                        <motion.span
+                          layoutId="workbench-linear-log"
+                          transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                          style={{
+                            position: "absolute",
+                            inset: 0,
+                            borderRadius: "var(--radius-sm)",
+                            background: "var(--accent)",
+                            pointerEvents: "none",
+                          }}
+                        />
+                      )}
                     </button>
                     <button
                       type="button"
                       className={logScale ? "active" : ""}
+                      style={{ position: "relative" }}
                       onClick={() => setLogScale(true)}
                     >
-                      Log
+                      <span
+                        style={{
+                          position: "relative",
+                          zIndex: 1,
+                          color: logScale ? "var(--on-accent)" : undefined,
+                        }}
+                      >
+                        Log
+                      </span>
+                      {logScale && (
+                        <motion.span
+                          layoutId="workbench-linear-log"
+                          transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                          style={{
+                            position: "absolute",
+                            inset: 0,
+                            borderRadius: "var(--radius-sm)",
+                            background: "var(--accent)",
+                            pointerEvents: "none",
+                          }}
+                        />
+                      )}
                     </button>
                   </div>
                 )}

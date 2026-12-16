@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { motion } from "framer-motion";
 import { GitCompareArrows, Loader2, Play, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import type {
@@ -313,27 +314,183 @@ export const ComparePage: React.FC<ComparePageProps> = ({
               <span className="section-kicker">Synced Equity & Underwater Curves</span>
               <div style={{ display: "flex", gap: 8 }}>
                 <div className="segmented">
-                  <button type="button" className={base100 ? "active" : ""} onClick={() => setBase100(true)}>
-                    Base 100
+                  <button
+                    type="button"
+                    className={base100 ? "active" : ""}
+                    style={{ position: "relative" }}
+                    onClick={() => setBase100(true)}
+                  >
+                    <span
+                      style={{
+                        position: "relative",
+                        zIndex: 1,
+                        color: base100 ? "var(--on-accent)" : undefined,
+                      }}
+                    >
+                      Base 100
+                    </span>
+                    {base100 && (
+                      <motion.span
+                        layoutId="compare-base100"
+                        transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          borderRadius: "var(--radius-sm)",
+                          background: "var(--accent)",
+                          pointerEvents: "none",
+                        }}
+                      />
+                    )}
                   </button>
-                  <button type="button" className={!base100 ? "active" : ""} onClick={() => setBase100(false)}>
-                    Raw $
+                  <button
+                    type="button"
+                    className={!base100 ? "active" : ""}
+                    style={{ position: "relative" }}
+                    onClick={() => setBase100(false)}
+                  >
+                    <span
+                      style={{
+                        position: "relative",
+                        zIndex: 1,
+                        color: !base100 ? "var(--on-accent)" : undefined,
+                      }}
+                    >
+                      Raw $
+                    </span>
+                    {!base100 && (
+                      <motion.span
+                        layoutId="compare-base100"
+                        transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          borderRadius: "var(--radius-sm)",
+                          background: "var(--accent)",
+                          pointerEvents: "none",
+                        }}
+                      />
+                    )}
                   </button>
                 </div>
                 <div className="segmented">
-                  <button type="button" className={!inflationAdjusted ? "active" : ""} onClick={() => setInflationAdjusted(false)}>
-                    Nominal
+                  <button
+                    type="button"
+                    className={!inflationAdjusted ? "active" : ""}
+                    style={{ position: "relative" }}
+                    onClick={() => setInflationAdjusted(false)}
+                  >
+                    <span
+                      style={{
+                        position: "relative",
+                        zIndex: 1,
+                        color: !inflationAdjusted ? "var(--on-accent)" : undefined,
+                      }}
+                    >
+                      Nominal
+                    </span>
+                    {!inflationAdjusted && (
+                      <motion.span
+                        layoutId="compare-nominal-real"
+                        transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          borderRadius: "var(--radius-sm)",
+                          background: "var(--accent)",
+                          pointerEvents: "none",
+                        }}
+                      />
+                    )}
                   </button>
-                  <button type="button" className={inflationAdjusted ? "active" : ""} onClick={() => setInflationAdjusted(true)}>
-                    Real
+                  <button
+                    type="button"
+                    className={inflationAdjusted ? "active" : ""}
+                    style={{ position: "relative" }}
+                    onClick={() => setInflationAdjusted(true)}
+                  >
+                    <span
+                      style={{
+                        position: "relative",
+                        zIndex: 1,
+                        color: inflationAdjusted ? "var(--on-accent)" : undefined,
+                      }}
+                    >
+                      Real
+                    </span>
+                    {inflationAdjusted && (
+                      <motion.span
+                        layoutId="compare-nominal-real"
+                        transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          borderRadius: "var(--radius-sm)",
+                          background: "var(--accent)",
+                          pointerEvents: "none",
+                        }}
+                      />
+                    )}
                   </button>
                 </div>
                 <div className="segmented">
-                  <button type="button" className={!logScale ? "active" : ""} onClick={() => setLogScale(false)}>
-                    Linear
+                  <button
+                    type="button"
+                    className={!logScale ? "active" : ""}
+                    style={{ position: "relative" }}
+                    onClick={() => setLogScale(false)}
+                  >
+                    <span
+                      style={{
+                        position: "relative",
+                        zIndex: 1,
+                        color: !logScale ? "var(--on-accent)" : undefined,
+                      }}
+                    >
+                      Linear
+                    </span>
+                    {!logScale && (
+                      <motion.span
+                        layoutId="compare-linear-log"
+                        transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          borderRadius: "var(--radius-sm)",
+                          background: "var(--accent)",
+                          pointerEvents: "none",
+                        }}
+                      />
+                    )}
                   </button>
-                  <button type="button" className={logScale ? "active" : ""} onClick={() => setLogScale(true)}>
-                    Log
+                  <button
+                    type="button"
+                    className={logScale ? "active" : ""}
+                    style={{ position: "relative" }}
+                    onClick={() => setLogScale(true)}
+                  >
+                    <span
+                      style={{
+                        position: "relative",
+                        zIndex: 1,
+                        color: logScale ? "var(--on-accent)" : undefined,
+                      }}
+                    >
+                      Log
+                    </span>
+                    {logScale && (
+                      <motion.span
+                        layoutId="compare-linear-log"
+                        transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          borderRadius: "var(--radius-sm)",
+                          background: "var(--accent)",
+                          pointerEvents: "none",
+                        }}
+                      />
+                    )}
                   </button>
                 </div>
               </div>
