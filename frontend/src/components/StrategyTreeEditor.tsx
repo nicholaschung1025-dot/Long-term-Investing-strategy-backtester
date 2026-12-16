@@ -755,7 +755,7 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
                           const nextChildren = [...node.children];
                           const [moved] = nextChildren.splice(idx, 1);
                           nextChildren.splice(target, 0, moved);
-                          let nextW = node.weights ? [...node.weights] : null;
+                          const nextW = node.weights ? [...node.weights] : null;
                           if (nextW) {
                             const [mw] = nextW.splice(idx, 1);
                             nextW.splice(target, 0, mw);
@@ -772,7 +772,7 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
                       const nextChildren = [...node.children];
                       const [moved] = nextChildren.splice(dragIdx, 1);
                       nextChildren.splice(idx, 0, moved);
-                      let nextW = node.weights ? [...node.weights] : null;
+                      const nextW = node.weights ? [...node.weights] : null;
                       if (nextW) {
                         const [mw] = nextW.splice(dragIdx, 1);
                         nextW.splice(idx, 0, mw);
