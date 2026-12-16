@@ -14,7 +14,6 @@ from backend.engine.ast import (
     ConstantOperand,
     FilterRankNode,
     IfElseNode,
-    IndicatorOperand,
     MacroOperand,
     WeightNode,
     validate_strategy_tree,

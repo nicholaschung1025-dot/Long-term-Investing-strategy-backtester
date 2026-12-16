@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -16,7 +17,18 @@ from backend.data.cache import ParquetCacheManager, align_market_frame
 from backend.data.provider import DataProvider, FredProvider
 from backend.engine.ast import AssetNode, Condition, IfElseNode, IndicatorOperand
 from backend.engine.config import BacktestConfig, RebalanceConfig
-from backend.engine.sweep import SweepAxis, SweepRequest, run_parameter_sweep
+from backend.engine.montecarlo import (
+    MonteCarloCancelledError,
+    MonteCarloRequest,
+    run_monte_carlo,
+)
+from backend.engine.simulator import MarketFrame, SymbolFrame, run_simulation
+from backend.engine.sweep import (
+    SweepAxis,
+    SweepCancelledError,
+    SweepRequest,
+    run_parameter_sweep,
+)
 
 
 class _SyntheticProvider(DataProvider):
@@ -378,3 +390,185 @@ def test_market_provenance_fingerprint_and_snapshot_persistence(
     detail_body = detail.json()
     assert detail_body["summary"]["data_fingerprint"] == fingerprint
     assert detail_body["summary"]["symbol_provenance"] == provenance
+
+
+def test_monte_carlo_progress_seed_parity_and_cancel() -> None:
+    dates = pd.bdate_range("2015-01-01", periods=300)
+    close = pd.Series(
+        100.0 * np.cumprod(np.full(len(dates), 1.0004)), index=dates, dtype=float
+    )
+    frame = SymbolFrame(
+        open=close,
+        close=close,
+        adj_close=close,
+        dividend=pd.Series(0.0, index=dates, dtype=float),
+    )
+    market = MarketFrame(
+        dates=dates,
+        effective_start_idx=0,
+        symbols={"SPY": frame},
+        cpi_index=pd.Series(
+            np.cumprod(np.full(len(dates), (1.0 + 0.02) ** (1.0 / 252.0))),
+            index=dates,
+            dtype=float,
+        ),
+        tbill_rate=pd.Series(0.02, index=dates, dtype=float),
+    )
+    config = BacktestConfig(
+        start_date="2015-01-01",
+        end_date=str(dates[-1].date()),
+        inflation_mode="fixed_rate",
+        fixed_inflation_rate=0.025,
+        cash_yield_mode="zero",
+        rebalance=RebalanceConfig(calendar="none", signal_eval_frequency="monthly"),
+    )
+    sim = run_simulation(AssetNode(symbol="SPY"), config, market)
+    req = MonteCarloRequest(
+        num_simulations=20,
+        horizon_years=2,
+        block_size=21,
+        random_seed=7,
+        initial_capital=100000.0,
+        inflation_mode="none",
+    )
+
+    events: list[tuple[int, int]] = []
+    seeded = run_monte_carlo(
+        sim, market, config, req, on_progress=lambda c, t: events.append((c, t))
+    )
+    baseline = run_monte_carlo(sim, market, config, req)
+    steps = req.horizon_years * 12
+    assert events[-1] == (steps, steps)
+    assert seeded.percentiles_nominal == baseline.percentiles_nominal
+    assert seeded.percentiles_real == baseline.percentiles_real
+    assert seeded.median_terminal_nominal == baseline.median_terminal_nominal
+
+    cancel_event = threading.Event()
+    cancel_event.set()
+    with pytest.raises(MonteCarloCancelledError):
+        run_monte_carlo(sim, market, config, req, cancel_event=cancel_event)
+
+
+def test_parameter_sweep_pre_set_cancel_event_raises() -> None:
+    cancel_event = threading.Event()
+    cancel_event.set()
+    request = SweepRequest(
+        axes=[
+            SweepAxis(
+                target="config",
+                path="rebalance.calendar",
+                label="Rebalance",
+                values=["none"],
+            )
+        ],
+        metric="sharpe_ratio",
+    )
+
+    def _unexpected_loader(symbols: list[str], warmup: int) -> MarketFrame:
+        pytest.fail("market loader must not run when already cancelled")
+
+    with pytest.raises(SweepCancelledError):
+        run_parameter_sweep(
+            AssetNode(symbol="SPY"),
+            BacktestConfig(
+                start_date="2020-01-01",
+                end_date="2023-12-29",
+            ),
+            _unexpected_loader,
+            request,
+            cancel_event=cancel_event,
+        )
+
+
+def test_monte_carlo_job_lifecycle_and_unknown_job_404(tmp_path: Path) -> None:
+    client = _create_test_client(tmp_path)
+    payload = {
+        "tree": _tree_payload(),
+        "config": _config(),
+        "monte_carlo": {
+            "num_simulations": 10,
+            "horizon_years": 1,
+            "random_seed": 42,
+        },
+    }
+
+    created = client.post("/api/v1/backtest/montecarlo/jobs", json=payload)
+    assert created.status_code == 200
+    job_id = created.json()["job_id"]
+    assert job_id
+
+    deadline = time.monotonic() + 20.0
+    while True:
+        poll = client.get(f"/api/v1/backtest/montecarlo/jobs/{job_id}")
+        assert poll.status_code == 200
+        job = poll.json()
+        if job["status"] == "done":
+            break
+        assert job["status"] == "running", job
+        assert time.monotonic() < deadline, f"Monte Carlo job timed out: {job}"
+        time.sleep(0.01)
+
+    assert job["completed"] == job["total"] == 12
+    assert job["result"] is not None
+    assert job["result"]["years"] == [0, 1]
+    assert job["result"]["terminal_histogram"]
+
+    missing = client.get("/api/v1/backtest/montecarlo/jobs/nonexistent-id")
+    assert missing.status_code == 404
+
+
+def test_job_cancel_endpoints_and_unknown_ids(tmp_path: Path) -> None:
+    client = _create_test_client(tmp_path)
+
+    assert (
+        client.post(
+            "/api/v1/backtest/montecarlo/jobs/nonexistent-id/cancel"
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/v1/backtest/sweep/jobs/nonexistent-id/cancel"
+        ).status_code
+        == 404
+    )
+
+    mc_payload = {
+        "tree": _tree_payload(),
+        "config": _config(),
+        "monte_carlo": {
+            "num_simulations": 100,
+            "horizon_years": 3,
+            "random_seed": 42,
+        },
+    }
+    mc_created = client.post("/api/v1/backtest/montecarlo/jobs", json=mc_payload)
+    assert mc_created.status_code == 200
+    mc_job_id = mc_created.json()["job_id"]
+    mc_cancel = client.post(
+        f"/api/v1/backtest/montecarlo/jobs/{mc_job_id}/cancel"
+    )
+    assert mc_cancel.status_code == 200
+    assert mc_cancel.json()["status"] in {"running", "cancelled", "done"}
+
+    sweep_payload = {
+        "tree": _tree_payload(),
+        "config": _config(),
+        "sweep": {
+            "axes": [
+                {
+                    "target": "ast",
+                    "path": "node:n0:conditions[0].right.window",
+                    "label": "SMA",
+                    "values": [20, 50],
+                }
+            ],
+            "metric": "sharpe_ratio",
+        },
+    }
+    sweep_created = client.post("/api/v1/backtest/sweep/jobs", json=sweep_payload)
+    assert sweep_created.status_code == 200
+    sweep_job_id = sweep_created.json()["job_id"]
+    sweep_cancel = client.post(f"/api/v1/backtest/sweep/jobs/{sweep_job_id}/cancel")
+    assert sweep_cancel.status_code == 200
+    assert sweep_cancel.json()["status"] in {"running", "cancelled", "done"}

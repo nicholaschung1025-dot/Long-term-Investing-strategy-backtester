@@ -11,9 +11,7 @@ from backend.engine.ast import (
     IndicatorOperand,
 )
 from backend.engine.config import BacktestConfig, FrictionConfig
-from backend.engine.evaluator import evaluate_tree_with_trace
 from backend.engine.indicators import (
-    IndicatorCache,
     compute_adjusted_ohlc,
     compute_indicator,
 )
