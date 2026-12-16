@@ -342,6 +342,12 @@ export const LibraryDataPage: React.FC<LibraryDataPageProps> = ({
               <tbody>
                 {runs.map((r, idx) => {
                   const cagr = r.summary?.primary_metrics?.twr_cagr_nominal;
+                  const fingerprint = r.summary?.data_fingerprint;
+                  const provenanceTooltip = fingerprint
+                    ? Object.entries(r.summary?.symbol_provenance ?? {})
+                        .map(([sym, prov]) => `${sym}: ${prov}`)
+                        .join(" · ") || "Data fingerprint"
+                    : "";
                   return (
                     <motion.tr
                       key={r.id}
@@ -361,6 +367,23 @@ export const LibraryDataPage: React.FC<LibraryDataPageProps> = ({
                             }}
                           >
                             {fmtPct(cagr, 1, true)}
+                          </span>
+                        )}
+                        {fingerprint && (
+                          <span
+                            className="mono-num"
+                            title={provenanceTooltip}
+                            style={{
+                              marginLeft: 8,
+                              fontSize: 11,
+                              color: "var(--text-muted)",
+                              border: "1px solid var(--hairline)",
+                              background: "var(--bg-surface-elevated)",
+                              borderRadius: 4,
+                              padding: "1px 5px",
+                            }}
+                          >
+                            #{fingerprint.slice(0, 8)}
                           </span>
                         )}
                       </td>

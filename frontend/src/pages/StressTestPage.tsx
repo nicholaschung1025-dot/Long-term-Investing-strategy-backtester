@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Loader2, Play, Sparkles } from "lucide-react";
 import { api } from "../api/client";
 import type {
@@ -56,6 +56,15 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
   const [sweepError, setSweepError] = useState<string | null>(null);
   const [sweepResult, setSweepResult] = useState<SweepResult | null>(null);
   const [sweepMetricRendered, setSweepMetricRendered] = useState<SweepMetric>("sharpe_ratio");
+  const [sweepProgress, setSweepProgress] = useState<{ completed: number; total: number } | null>(null);
+  const cancelledRef = useRef(false);
+
+  useEffect(() => {
+    cancelledRef.current = false;
+    return () => {
+      cancelledRef.current = true;
+    };
+  }, []);
 
   const astCandidates = useMemo(() => extractSweepableAstPaths(tree), [tree]);
   const allCandidates = useMemo(() => [...astCandidates, ...CONFIG_SWEEP_CANDIDATES], [astCandidates]);
@@ -96,6 +105,7 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
   const runSweep = async () => {
     setSweepRunning(true);
     setSweepError(null);
+    setSweepProgress(null);
     try {
       const axes: SweepAxisPayload[] = [
         {
@@ -113,18 +123,37 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
           values: parseValues(axis2ValuesText),
         });
       }
-      const res = await api.runSweep({
+      let job = await api.startSweepJob({
         tree,
         config,
         sweep: { axes, metric },
         offline_only: offlineOnly,
       });
-      setSweepMetricRendered(metric);
-      setSweepResult(res.result);
+      while (job.status === "running" && !cancelledRef.current) {
+        setSweepProgress({ completed: job.completed, total: job.total });
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        if (cancelledRef.current) break;
+        job = await api.getSweepJob(job.job_id);
+      }
+      if (!cancelledRef.current) {
+        if (job.status === "error") {
+          throw new Error(job.error || "Parameter sweep failed");
+        }
+        if (job.status === "done" && job.result) {
+          setSweepProgress({ completed: job.completed, total: job.total });
+          setSweepMetricRendered(metric);
+          setSweepResult(job.result);
+        }
+      }
     } catch (e) {
-      setSweepError(e instanceof Error ? e.message : "Parameter sweep failed");
+      if (!cancelledRef.current) {
+        setSweepError(e instanceof Error ? e.message : "Parameter sweep failed");
+      }
     } finally {
-      setSweepRunning(false);
+      if (!cancelledRef.current) {
+        setSweepRunning(false);
+        setSweepProgress(null);
+      }
     }
   };
 
@@ -486,6 +515,7 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
             active={sweepRunning}
             title="Running Parameter Sweep"
             steps={["Validating parameter grid & warmup", "Simulating parameter combinations", "Aggregating metric heatmap & best combo"]}
+            progress={sweepProgress}
           />
 
           {sweepResult && <SweepHeatmap result={sweepResult} metric={sweepMetricRendered} theme={theme} />}
