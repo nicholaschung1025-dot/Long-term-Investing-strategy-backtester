@@ -15,7 +15,11 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from backend.data.cache import AlignmentNotice, align_market_frame
+from backend.data.cache import (
+    AlignmentNotice,
+    align_market_frame,
+    parse_currency_cash_symbol,
+)
 from backend.engine.analytics import (
     CalendarYearRow,
     CrisisStats,
@@ -283,6 +287,9 @@ def _build_single_result(
     metrics = compute_metrics(sim, market, initial_capital=initial_capital)
     dates_idx = pd.DatetimeIndex(sim.dates)
     twr_series = pd.Series(sim.twr_daily_returns, index=dates_idx, dtype=float)
+    has_currency_cash = any(
+        parse_currency_cash_symbol(s) is not None for s in market.symbols
+    )
     return SingleStrategyResult(
         name=name,
         metrics=metrics,
@@ -295,7 +302,11 @@ def _build_single_result(
             twr_series, dates_idx, benchmark_twr_daily=benchmark_twr
         ),
         risk_var=compute_risk_var_report(sim, market),
-        fx_exposure=compute_fx_exposure_report(sim, market) if fx_enabled else None,
+        fx_exposure=(
+            compute_fx_exposure_report(sim, market)
+            if (fx_enabled or has_currency_cash)
+            else None
+        ),
     )
 
 
@@ -515,7 +526,6 @@ def create_monte_carlo_job(
             if snapshot is not None:
                 _persist_job(ctx, "montecarlo", snapshot)
 
-        terminal: MonteCarloJobStatus | None = None
         try:
             if entry.cancel_event.is_set():
                 raise MonteCarloCancelledError()
@@ -533,7 +543,9 @@ def create_monte_carlo_job(
                 current = store["jobs"].get(job_id)
                 if current is not None:
                     current.status.status = "cancelled"
-                    terminal = current.status.model_copy(deep=True)
+                    _persist_job(
+                        ctx, "montecarlo", current.status.model_copy(deep=True)
+                    )
         except Exception as exc:  # noqa: BLE001
             with store["lock"]:
                 current = store["jobs"].get(job_id)
@@ -541,7 +553,9 @@ def create_monte_carlo_job(
                     if current.status.status != "cancelled":
                         current.status.status = "error"
                         current.status.error = str(exc)
-                    terminal = current.status.model_copy(deep=True)
+                    _persist_job(
+                        ctx, "montecarlo", current.status.model_copy(deep=True)
+                    )
         else:
             with store["lock"]:
                 current = store["jobs"].get(job_id)
@@ -553,9 +567,9 @@ def create_monte_carlo_job(
                         current.status.result = result
                         current.status.completed = current.status.total
                         current.status.alignment_notice = notice
-                    terminal = current.status.model_copy(deep=True)
-        if terminal is not None:
-            _persist_job(ctx, "montecarlo", terminal)
+                    _persist_job(
+                        ctx, "montecarlo", current.status.model_copy(deep=True)
+                    )
 
     threading.Thread(target=_run, daemon=True).start()
     return snapshot
@@ -592,8 +606,8 @@ def cancel_monte_carlo_job(job_id: str, request: Request) -> MonteCarloJobStatus
             if entry.status.status == "running":
                 entry.status.status = "cancelled"
             snapshot = entry.status.model_copy(deep=True)
+            _persist_job(ctx, "montecarlo", snapshot)
     if snapshot is not None:
-        _persist_job(ctx, "montecarlo", snapshot)
         return snapshot
     persisted = ctx.db.get_job(job_id, job_type="montecarlo")
     if persisted is None:
@@ -664,7 +678,6 @@ def create_sweep_job(payload: SweepApiRequest, request: Request) -> SweepJobStat
             if snapshot is not None:
                 _persist_job(ctx, "sweep", snapshot)
 
-        terminal: SweepJobStatus | None = None
         try:
             result = run_parameter_sweep(
                 base.tree,
@@ -679,7 +692,7 @@ def create_sweep_job(payload: SweepApiRequest, request: Request) -> SweepJobStat
                 current = store["jobs"].get(job_id)
                 if current is not None:
                     current.status.status = "cancelled"
-                    terminal = current.status.model_copy(deep=True)
+                    _persist_job(ctx, "sweep", current.status.model_copy(deep=True))
         except Exception as exc:  # noqa: BLE001
             with store["lock"]:
                 current = store["jobs"].get(job_id)
@@ -687,7 +700,7 @@ def create_sweep_job(payload: SweepApiRequest, request: Request) -> SweepJobStat
                     if current.status.status != "cancelled":
                         current.status.status = "error"
                         current.status.error = str(exc)
-                    terminal = current.status.model_copy(deep=True)
+                    _persist_job(ctx, "sweep", current.status.model_copy(deep=True))
         else:
             with store["lock"]:
                 current = store["jobs"].get(job_id)
@@ -700,9 +713,7 @@ def create_sweep_job(payload: SweepApiRequest, request: Request) -> SweepJobStat
                         current.status.completed = current.status.total
                         if captured_notice:
                             current.status.alignment_notice = captured_notice[-1]
-                    terminal = current.status.model_copy(deep=True)
-        if terminal is not None:
-            _persist_job(ctx, "sweep", terminal)
+                    _persist_job(ctx, "sweep", current.status.model_copy(deep=True))
 
     threading.Thread(target=_run, daemon=True).start()
     return snapshot
@@ -733,8 +744,8 @@ def cancel_sweep_job(job_id: str, request: Request) -> SweepJobStatus:
             if entry.status.status == "running":
                 entry.status.status = "cancelled"
             snapshot = entry.status.model_copy(deep=True)
+            _persist_job(ctx, "sweep", snapshot)
     if snapshot is not None:
-        _persist_job(ctx, "sweep", snapshot)
         return snapshot
     persisted = ctx.db.get_job(job_id, job_type="sweep")
     if persisted is None:

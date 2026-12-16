@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
+from backend.engine.config import SUPPORTED_CURRENCIES
 from backend.engine.indicators import CASH_SYMBOL, compute_adjusted_ohlc
 from backend.engine.simulator import MarketFrame, SymbolFrame
 
@@ -43,6 +44,13 @@ YAHOO_FX_PAIRS: dict[str, tuple[str, bool, float]] = {
 }
 
 
+def parse_currency_cash_symbol(symbol: str) -> str | None:
+    norm = symbol.strip().upper()
+    if norm.startswith("CASH_") and norm[5:] in SUPPORTED_CURRENCIES:
+        return norm[5:]
+    return None
+
+
 def infer_symbol_currency(
     symbol: str,
     overrides: dict[str, str] | None = None,
@@ -50,6 +58,9 @@ def infer_symbol_currency(
 ) -> str:
     if symbol.strip().upper() == CASH_SYMBOL:
         return base_currency.strip().upper()
+
+    if (ccy := parse_currency_cash_symbol(symbol)) is not None:
+        return ccy
 
     normalized = symbol.strip().upper()
     if overrides:
@@ -404,11 +415,25 @@ def align_market_frame(
     fx_enabled: bool = False,
 ) -> tuple[MarketFrame, AlignmentNotice]:
     # 依所有策略標的之交集交易日對齊資料，保留有效起日之前 warmup_days 根 K 線以計算均線/波動率
-    base_currency = base_currency.strip().upper() if fx_enabled else "USD"
+    effective_base_currency = base_currency.strip().upper() if fx_enabled else "USD"
     req_start_ts = pd.Timestamp(start_date)
     req_end_ts = pd.Timestamp(end_date)
-    equity_symbols = sorted({s.strip().upper() for s in symbols if s.strip().upper() != CASH_SYMBOL})
-    if not equity_symbols:
+    currency_cash_symbols = sorted(
+        {
+            s.strip().upper()
+            for s in symbols
+            if parse_currency_cash_symbol(s) is not None
+        }
+    )
+    equity_symbols = sorted(
+        {
+            s.strip().upper()
+            for s in symbols
+            if s.strip().upper() != CASH_SYMBOL
+            and parse_currency_cash_symbol(s) is None
+        }
+    )
+    if not equity_symbols and not currency_cash_symbols:
         raise ValueError("At least one non-CASH symbol is required to align market dates")
 
     frames: dict[str, pd.DataFrame] = {
@@ -416,19 +441,82 @@ def align_market_frame(
         for sym in equity_symbols
     }
 
-    # Build intersected trading index across all symbols up to req_end_ts
-    common_index: pd.DatetimeIndex | None = None
-    for df in frames.values():
-        idx = df.index[df.index <= req_end_ts]
-        common_index = idx if common_index is None else common_index.intersection(idx)
+    symbol_ccy: dict[str, str] = {
+        sym: (
+            infer_symbol_currency(
+                sym, symbol_currencies, base_currency=effective_base_currency
+            )
+            if fx_enabled
+            else "USD"
+        )
+        for sym in frames
+    }
+    for sym in currency_cash_symbols:
+        ccy = parse_currency_cash_symbol(sym)
+        assert ccy is not None
+        symbol_ccy[sym] = ccy
 
-    if common_index is None or len(common_index) <= warmup_days:
-        raise ValueError(
-            f"Insufficient overlapping history for symbols {equity_symbols} "
-            f"with warmup_days={warmup_days}"
+    needed_currencies: set[str] = {
+        symbol_ccy[sym]
+        for sym in currency_cash_symbols
+        if symbol_ccy[sym] != effective_base_currency
+    }
+    if fx_enabled:
+        needed_currencies.update(
+            ccy
+            for ccy in (symbol_ccy[sym] for sym in frames)
+            if ccy != effective_base_currency
         )
 
-    common_index = common_index.sort_values()
+    currencies_to_resolve = set(needed_currencies)
+    if effective_base_currency != "USD":
+        currencies_to_resolve.add(effective_base_currency)
+    fx_prefetch: dict[str, pd.DataFrame | None] = {}
+    for ccy in sorted(currencies_to_resolve):
+        if ccy == "USD":
+            continue
+        if ccy not in YAHOO_FX_PAIRS:
+            raise ValueError(f"Unsupported currency: {ccy}")
+        pair_ticker = YAHOO_FX_PAIRS[ccy][0]
+        try:
+            fx_prefetch[ccy] = cache_mgr.get_equity(
+                pair_ticker, end_date=end_date, offline_only=offline_only
+            )
+        except FileNotFoundError:
+            if not offline_only:
+                raise
+            fx_prefetch[ccy] = None
+
+    if equity_symbols:
+        # Build intersected trading index across all symbols up to req_end_ts
+        common_index: pd.DatetimeIndex | None = None
+        for df in frames.values():
+            idx = df.index[df.index <= req_end_ts]
+            common_index = idx if common_index is None else common_index.intersection(idx)
+
+        if common_index is None or len(common_index) <= warmup_days:
+            raise ValueError(
+                f"Insufficient overlapping history for symbols {equity_symbols} "
+                f"with warmup_days={warmup_days}"
+            )
+        common_index = common_index.sort_values()
+    else:
+        common_index = None
+        for fx_df in fx_prefetch.values():
+            if fx_df is None or fx_df.empty:
+                continue
+            idx = fx_df.index[fx_df.index <= req_end_ts]
+            if len(idx) == 0:
+                continue
+            common_index = (
+                idx if common_index is None else common_index.intersection(idx)
+            )
+        if common_index is None or len(common_index) <= warmup_days:
+            common_index = pd.bdate_range(
+                req_start_ts - pd.Timedelta(days=max(warmup_days * 2 + 10, 30)),
+                req_end_ts,
+            )
+        common_index = common_index.sort_values()
     # 尋找請求起始日後（含）且具備足夠 warmup 的首個交易日索引
     pos_req_start = int(common_index.searchsorted(req_start_ts, side="left"))
     effective_start_idx = max(pos_req_start, warmup_days)
@@ -462,27 +550,9 @@ def align_market_frame(
             if df.index[-1] <= aligned_dates[-1]:
                 constraining_end.append(sym)
 
-    effective_base_currency = base_currency if fx_enabled else "USD"
-    symbol_ccy = {
-        sym: (
-            infer_symbol_currency(
-                sym, symbol_currencies, base_currency=effective_base_currency
-            )
-            if fx_enabled
-            else "USD"
-        )
-        for sym in frames
-    }
-    needed_currencies = {
-        ccy for ccy in symbol_ccy.values() if ccy != effective_base_currency
-    }
     fx_usd_per_ccy: dict[str, pd.Series] = {}
     fx_fallback = False
-    fetch_start = aligned_dates[0].strftime("%Y-%m-%d")
-    if fx_enabled and needed_currencies:
-        currencies_to_resolve = set(needed_currencies)
-        if effective_base_currency != "USD":
-            currencies_to_resolve.add(effective_base_currency)
+    if needed_currencies:
         for ccy in sorted(currencies_to_resolve):
             if ccy == "USD":
                 fx_usd_per_ccy["USD"] = pd.Series(
@@ -491,28 +561,8 @@ def align_market_frame(
                 continue
             if ccy not in YAHOO_FX_PAIRS:
                 raise ValueError(f"Unsupported currency: {ccy}")
-            pair_ticker, invert_to_usd, offline_fallback = YAHOO_FX_PAIRS[ccy]
-            fx_df: pd.DataFrame | None
-            try:
-                try:
-                    fx_df = cache_mgr.get_equity(
-                        pair_ticker,
-                        start_date=fetch_start,
-                        end_date=end_date,
-                        offline_only=offline_only,
-                    )
-                except TypeError as exc:
-                    if "start_date" not in str(exc):
-                        raise
-                    fx_df = cache_mgr.get_equity(
-                        pair_ticker,
-                        end_date=end_date,
-                        offline_only=offline_only,
-                    )
-            except FileNotFoundError:
-                if not offline_only:
-                    raise
-                fx_df = None
+            _, invert_to_usd, offline_fallback = YAHOO_FX_PAIRS[ccy]
+            fx_df: pd.DataFrame | None = fx_prefetch.get(ccy)
 
             if fx_df is None or fx_df.empty:
                 fx_fallback = True
@@ -601,6 +651,40 @@ def align_market_frame(
                 .fillna(0.0)
             )
         ohlcv_frames[sym] = pd.DataFrame(ohlc, index=aligned_dates)
+
+    for sym in currency_cash_symbols:
+        ccy = parse_currency_cash_symbol(sym)
+        assert ccy is not None
+        fx_series: pd.Series | None = None
+        if ccy != effective_base_currency:
+            usd_per_local = fx_usd_per_ccy[ccy]
+            if effective_base_currency == "USD":
+                fx_series = usd_per_local
+            else:
+                fx_series = usd_per_local / fx_usd_per_ccy[effective_base_currency]
+        unit_series = (
+            fx_series
+            if fx_series is not None
+            else pd.Series(1.0, index=aligned_dates, dtype=float)
+        )
+        symbol_frames[sym] = SymbolFrame(
+            open=unit_series,
+            close=unit_series,
+            adj_close=unit_series,
+            dividend=pd.Series(0.0, index=aligned_dates, dtype=float),
+            currency=ccy,
+            fx_rate=fx_series,
+        )
+        ohlcv_frames[sym] = pd.DataFrame(
+            {
+                "Open": unit_series,
+                "High": unit_series,
+                "Low": unit_series,
+                "Close": unit_series,
+                "Volume": 0.0,
+            },
+            index=aligned_dates,
+        )
 
     macro_fallback = False
     # CPI index normalized to 1.0 at effective_start_idx

@@ -275,6 +275,13 @@ const ASSET_SYMBOL_SUGGESTIONS: { symbol: string; label: string }[] = [
   { symbol: "DOG", label: "DOG — -1x Dow 30 Inverse" },
   { symbol: "TBF", label: "TBF — -1x 20Y+ Treasury Inverse" },
   { symbol: "SDS", label: "SDS — -2x S&P 500 UltraShort" },
+  { symbol: "CASH_USD", label: "CASH_USD — US Dollar Cash (USD)" },
+  { symbol: "CASH_HKD", label: "CASH_HKD — Hong Kong Dollar Cash (HKD)" },
+  { symbol: "CASH_TWD", label: "CASH_TWD — Taiwan Dollar Cash (TWD)" },
+  { symbol: "CASH_JPY", label: "CASH_JPY — Japanese Yen Cash (JPY)" },
+  { symbol: "CASH_EUR", label: "CASH_EUR — Euro Cash (EUR)" },
+  { symbol: "CASH_GBP", label: "CASH_GBP — British Pound Cash (GBP)" },
+  { symbol: "CASH_CNY", label: "CASH_CNY — Chinese Yuan Cash (CNY)" },
 ];
 
 const OperandEditor: React.FC<{
@@ -636,7 +643,7 @@ const NodeBlock: React.FC<NodeBlockProps> = ({
             <input
               type="text"
               className="input mono-num"
-              style={{ width: 84, height: 26, fontWeight: 600, textTransform: "uppercase" }}
+              style={{ width: 104, height: 26, fontWeight: 600, textTransform: "uppercase" }}
               value={node.symbol}
               onChange={(e) => onChange({ ...node, symbol: e.target.value.toUpperCase() })}
               placeholder="TICKER"

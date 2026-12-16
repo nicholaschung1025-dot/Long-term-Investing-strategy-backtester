@@ -7,7 +7,12 @@ from dataclasses import dataclass
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
-from backend.data.cache import CacheMeta, ParquetCacheManager
+from backend.data.cache import (
+    YAHOO_FX_PAIRS,
+    CacheMeta,
+    ParquetCacheManager,
+    parse_currency_cash_symbol,
+)
 from backend.storage.db import Database
 
 
@@ -60,20 +65,31 @@ def refresh_data(payload: RefreshRequest, request: Request) -> RefreshResponse:
     refreshed: list[str] = []
     skipped_csv: list[str] = []
     errors: dict[str, str] = {}
+    seen_targets: set[str] = set()
 
     for raw_sym in payload.symbols:
         sym = raw_sym.strip().upper()
         if not sym or sym == "CASH":
             continue
-        try:
-            meta = ctx.cache_mgr.get_meta(sym)
-            if meta is not None and meta.source == "csv":
-                skipped_csv.append(sym)
+        ccy = parse_currency_cash_symbol(sym)
+        if ccy is not None:
+            if ccy == "USD":
                 continue
-            ctx.cache_mgr.refresh_equity(sym, force=payload.force)
-            refreshed.append(sym)
+            target_sym = YAHOO_FX_PAIRS[ccy][0]
+        else:
+            target_sym = sym
+        if target_sym in seen_targets:
+            continue
+        seen_targets.add(target_sym)
+        try:
+            meta = ctx.cache_mgr.get_meta(target_sym)
+            if meta is not None and meta.source == "csv":
+                skipped_csv.append(target_sym)
+                continue
+            ctx.cache_mgr.refresh_equity(target_sym, force=payload.force)
+            refreshed.append(target_sym)
         except Exception as exc:  # noqa: BLE001
-            errors[sym] = str(exc)
+            errors[target_sym] = str(exc)
 
     if payload.include_macro:
         for sid in ("CPIAUCSL", "DTB3"):
