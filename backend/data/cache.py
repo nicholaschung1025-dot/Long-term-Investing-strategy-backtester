@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from backend.engine.indicators import CASH_SYMBOL
+from backend.engine.indicators import CASH_SYMBOL, compute_adjusted_ohlc
 from backend.engine.simulator import MarketFrame, SymbolFrame
 
 from .provider import (
@@ -341,6 +341,7 @@ def align_market_frame(
                 constraining_end.append(sym)
 
     symbol_frames: dict[str, SymbolFrame] = {}
+    ohlcv_frames: dict[str, pd.DataFrame] = {}
     for sym, df in frames.items():
         sub = df.reindex(aligned_dates)
         symbol_frames[sym] = SymbolFrame(
@@ -349,6 +350,22 @@ def align_market_frame(
             adj_close=sub["Adj Close"],
             dividend=sub["Dividends"],
         )
+        adjusted = compute_adjusted_ohlc(df).reindex(aligned_dates)
+        ohlc = {}
+        for column in ("Open", "High", "Low", "Close"):
+            if column in adjusted.columns:
+                ohlc[column] = (
+                    pd.to_numeric(adjusted[column], errors="coerce")
+                    .astype(float)
+                    .ffill()
+                )
+        if "Volume" in adjusted.columns:
+            ohlc["Volume"] = (
+                pd.to_numeric(adjusted["Volume"], errors="coerce")
+                .astype(float)
+                .fillna(0.0)
+            )
+        ohlcv_frames[sym] = pd.DataFrame(ohlc, index=aligned_dates)
 
     macro_fallback = False
     # CPI index normalized to 1.0 at effective_start_idx
@@ -430,5 +447,6 @@ def align_market_frame(
         cpi_index=cpi_series,
         tbill_rate=tbill_aligned,
         macro_series=aligned_macro,
+        ohlcv_frames=ohlcv_frames,
     )
     return frame, notice
