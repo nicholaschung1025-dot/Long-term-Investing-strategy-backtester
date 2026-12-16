@@ -15,8 +15,48 @@ from pydantic import (
 from .config import BacktestConfig, DcaConfig, DrawdownBoostTier, RebalanceConfig, WithdrawalConfig
 
 IndicatorType = Literal[
-    "price", "sma", "ema", "cum_return", "rsi", "drawdown", "volatility"
+    "price",
+    "sma",
+    "ema",
+    "cum_return",
+    "rsi",
+    "drawdown",
+    "volatility",
+    "bb_upper",
+    "bb_mid",
+    "bb_lower",
+    "atr",
+    "adx",
+    "plus_di",
+    "minus_di",
+    "stoch_k",
+    "stoch_d",
+    "willr",
+    "cci",
+    "vwap",
+    "obv",
+    "macd",
+    "macd_signal",
+    "macd_hist",
 ]
+
+_DEFAULT_WARMUP_WINDOWS = {
+    "rsi": 14,
+    "bb_upper": 20,
+    "bb_mid": 20,
+    "bb_lower": 20,
+    "atr": 14,
+    "adx": 14,
+    "plus_di": 14,
+    "minus_di": 14,
+    "stoch_k": 14,
+    "stoch_d": 14,
+    "willr": 14,
+    "cci": 20,
+    "macd": 35,
+    "macd_signal": 35,
+    "macd_hist": 35,
+}
 
 MacroSeriesType = Literal[
     "CPI_YOY", "DTB3", "DGS10", "T10Y2Y", "FEDFUNDS", "UNRATE"
@@ -46,6 +86,7 @@ class IndicatorOperand(_Node):
     symbol: str
     indicator: IndicatorType
     window: int | None = None
+    timeframe: Literal["daily", "weekly"] = "daily"
 
     @field_validator("symbol")
     @classmethod
@@ -82,7 +123,7 @@ Operand = Annotated[
 
 class Condition(_Node):
     left: Operand
-    operator: Literal[">", ">=", "<", "<="]
+    operator: Literal[">", ">=", "<", "<=", "crosses_above", "crosses_below"]
     right: Operand
 
 
@@ -190,11 +231,13 @@ def _operand_warmup(
         return operand.window or 0
     if operand.indicator == "price":
         return 0
-    if operand.indicator == "rsi":
-        return operand.window or 14
     if operand.indicator == "drawdown":
-        return operand.window or 0
-    return operand.window or 0
+        warmup = operand.window or 0
+    else:
+        warmup = operand.window or _DEFAULT_WARMUP_WINDOWS.get(operand.indicator, 0)
+    if operand.timeframe == "weekly":
+        return warmup * 5
+    return warmup
 
 
 def _visit_operand(

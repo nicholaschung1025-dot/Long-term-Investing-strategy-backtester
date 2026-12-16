@@ -63,15 +63,74 @@ def _operand_value(
             operand.window,
             idx,
         )
-    return indicator_cache.get_value(operand.symbol, operand.indicator, operand.window, idx)
+    return indicator_cache.get_value(
+        operand.symbol,
+        operand.indicator,
+        operand.window,
+        idx,
+        operand.timeframe,
+    )
+
+
+def _operand_value_or_none(
+    operand: ConstantOperand | IndicatorOperand | MacroOperand,
+    idx: int,
+    indicator_cache: IndicatorCache,
+) -> float | None:
+    if idx < 0:
+        return None
+    try:
+        if isinstance(operand, ConstantOperand):
+            value = float(operand.value)
+        elif isinstance(operand, MacroOperand):
+            series = indicator_cache.get(
+                f"MACRO:{operand.series}",
+                "price" if operand.window is None else "sma",
+                operand.window,
+            )
+            value = float(series.iloc[idx])
+        else:
+            series = indicator_cache.get(
+                operand.symbol,
+                operand.indicator,
+                operand.window,
+                operand.timeframe,
+            )
+            value = float(series.iloc[idx])
+    except (IndexError, KeyError, TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
 
 
 def _condition_holds(
     condition: Condition, idx: int, indicator_cache: IndicatorCache
 ) -> bool:
+    operator = condition.operator
+    if operator in ("crosses_above", "crosses_below"):
+        if idx < 1:
+            return False
+        prev_left = _operand_value_or_none(
+            condition.left, idx - 1, indicator_cache
+        )
+        prev_right = _operand_value_or_none(
+            condition.right, idx - 1, indicator_cache
+        )
+        curr_left = _operand_value_or_none(condition.left, idx, indicator_cache)
+        curr_right = _operand_value_or_none(condition.right, idx, indicator_cache)
+        if (
+            prev_left is None
+            or prev_right is None
+            or curr_left is None
+            or curr_right is None
+        ):
+            return False
+        if operator == "crosses_above":
+            return prev_left <= prev_right and curr_left > curr_right
+        return prev_left >= prev_right and curr_left < curr_right
+
     left = _operand_value(condition.left, idx, indicator_cache)
     right = _operand_value(condition.right, idx, indicator_cache)
-    return _COMPARATORS[condition.operator](left, right)
+    return _COMPARATORS[operator](left, right)
 
 
 def _synthetic_returns(
