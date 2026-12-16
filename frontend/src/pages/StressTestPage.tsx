@@ -12,6 +12,7 @@ import type {
 } from "../api/types";
 import { MonteCarloChart } from "../components/charts/MonteCarloChart";
 import { SweepHeatmap } from "../components/charts/SweepHeatmap";
+import { MultiStepLoader } from "../components/MultiStepLoader";
 import { CONFIG_SWEEP_CANDIDATES, extractSweepableAstPaths } from "../utils/astPaths";
 import { fmtCurrency } from "../utils/format";
 
@@ -239,6 +240,12 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
           </div>
 
           {mcError && <div style={{ color: "var(--negative)", fontSize: 13 }}>{mcError}</div>}
+
+          <MultiStepLoader
+            active={mcRunning}
+            title="Running Monte Carlo"
+            steps={["Aligning historical return blocks", "Sampling bootstrap paths", "Computing percentile envelopes & success rate"]}
+          />
 
           {mcResult && (
             <>
@@ -474,6 +481,12 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
 
             {sweepError && <div style={{ color: "var(--negative)", fontSize: 12.5 }}>{sweepError}</div>}
           </div>
+
+          <MultiStepLoader
+            active={sweepRunning}
+            title="Running Parameter Sweep"
+            steps={["Validating parameter grid & warmup", "Simulating parameter combinations", "Aggregating metric heatmap & best combo"]}
+          />
 
           {sweepResult && <SweepHeatmap result={sweepResult} metric={sweepMetricRendered} theme={theme} />}
         </>
