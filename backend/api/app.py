@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
+import math
+import threading
+import time
+from collections import deque
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.data.cache import ParquetCacheManager
@@ -20,6 +25,49 @@ from .routes_strategies import router as strategies_router
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com; "
+        "img-src 'self' data: blob:; "
+        "connect-src 'self' http://127.0.0.1:8000 http://localhost:8000 "
+        "http://127.0.0.1:5173 http://localhost:5173"
+    ),
+}
+
+
+def sanitize_log_path(path: str) -> str:
+    """Strip query string and fragment so sensitive params never reach logs."""
+    return path.split("?", 1)[0].split("#", 1)[0]
+
+
+class SlidingWindowRateLimiter:
+    """Per-client-IP sliding-window limiter keyed by SHA-256 hashed host."""
+
+    def __init__(self, max_requests: int = 120, window_seconds: float = 60.0) -> None:
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._hits: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, client_host: str) -> tuple[bool, int]:
+        key = hashlib.sha256(client_host.encode("utf-8")).hexdigest()
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        with self._lock:
+            hits = self._hits.setdefault(key, deque())
+            while hits and hits[0] <= cutoff:
+                hits.popleft()
+            if len(hits) >= self.max_requests:
+                retry_after = max(1, math.ceil(self.window_seconds - (now - hits[0])))
+                return False, retry_after
+            hits.append(now)
+            return True, 0
+
 
 def create_app(
     data_dir: Path | None = None,
@@ -27,6 +75,7 @@ def create_app(
     fred: FredProvider | None = None,
     offline_only: bool = False,
     frontend_dist: Path | None = None,
+    rate_limit_per_min: int = 120,
 ) -> FastAPI:
     # 以專案根目錄錨定預設快取與前端靜態路徑，避免從其他工作目錄啟動時找不到檔案
     root = Path(data_dir) if data_dir is not None else PROJECT_ROOT / "data_cache"
@@ -57,6 +106,28 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    limiter = SlidingWindowRateLimiter(max_requests=rate_limit_per_min) if rate_limit_per_min > 0 else None
+
+    @app.middleware("http")
+    async def security_and_rate_limit(request: Request, call_next):
+        if (
+            limiter is not None
+            and request.method == "POST"
+            and sanitize_log_path(request.url.path) == "/api/v1/data/refresh"
+        ):
+            client_host = request.client.host if request.client else "unknown"
+            allowed, retry_after = limiter.allow(client_host)
+            if not allowed:
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Rate limit exceeded"},
+                    headers={"Retry-After": str(retry_after)},
+                )
+        response = await call_next(request)
+        for header, value in _SECURITY_HEADERS.items():
+            response.headers[header] = value
+        return response
 
     @app.get("/api/v1/health")
     def health(request: Request) -> dict[str, object]:

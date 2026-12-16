@@ -424,5 +424,8 @@ def export_run(
     return StreamingResponse(
         iter([buf.getvalue()]),
         media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="ledger_{run_id}.csv"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="folio_ledger_{run_id}_v1.csv"',
+            "X-Schema-Version": "v1",
+        },
     )
