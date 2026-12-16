@@ -243,7 +243,7 @@ def _compute_indicator_daily(
         direction = pd.Series(
             np.sign(close.diff().to_numpy(dtype=float)), index=prices.index, dtype=float
         ).fillna(0.0)
-        return (direction * vol).cumsum()
+        return (direction * volume.fillna(0.0)).cumsum()
 
     raise ValueError(f"Unknown indicator: {indicator}")
 
