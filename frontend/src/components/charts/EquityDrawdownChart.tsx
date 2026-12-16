@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react";
 import { RotateCcw, ScanLine } from "lucide-react";
 import type * as echarts from "echarts";
 import type { CrisisStats, SingleStrategyResult, ThemeMode } from "../../api/types";
-import { fmtCurrency, fmtPct, getChartTokens } from "../../utils/format";
+import { fmtCurrency, fmtNum, fmtPct, getChartTokens } from "../../utils/format";
 import { EChartBox } from "./EChartBox";
 
 interface EquityDrawdownChartProps {
@@ -16,7 +16,12 @@ interface EquityDrawdownChartProps {
   crises?: CrisisStats[];
   focusRange?: [string, string] | null;
   onFocusRange?: (range: [string, string] | null) => void;
+  valueFormat?: "currency" | "index";
+  showEndpointPulse?: boolean;
 }
+
+const reducedMotion =
+  typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
 function computeDrawdownPct(twrIndex: number[]): number[] {
   let peak = twrIndex[0] ?? 1;
@@ -38,6 +43,8 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
   crises = [],
   focusRange,
   onFocusRange,
+  valueFormat = "currency",
+  showEndpointPulse = true,
 }) => {
   const [brushMode, setBrushMode] = useState(false);
   const [scrubStats, setScrubStats] = useState<{
@@ -164,6 +171,8 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
         data: values,
         markArea: idx === 0 && crisisAreas.length ? { silent: true, data: crisisAreas as never } : undefined,
         markPoint: markers.length ? { label: { show: false }, data: markers as never } : undefined,
+        emphasis: { focus: "series" },
+        blur: { lineStyle: { opacity: 0.22 } },
       });
 
       allSeries.push({
@@ -205,14 +214,50 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
         lineStyle: { width: 1.4, type: "dashed", color: bmColor },
         itemStyle: { color: bmColor },
         data: values,
+        emphasis: { focus: "series" },
+        blur: { lineStyle: { opacity: 0.22 } },
       });
     });
+
+    // Subtle ripple on the last finite point of the single-strategy equity curve
+    if (strategies.length === 1 && showEndpointPulse && !reducedMotion) {
+      const primaryValues = inflationAdjusted ? primary?.simulation.nav_real : primary?.simulation.nav_nominal;
+      let lastIdx = -1;
+      if (primaryValues) {
+        for (let i = primaryValues.length - 1; i >= 0; i--) {
+          if (Number.isFinite(primaryValues[i])) {
+            lastIdx = i;
+            break;
+          }
+        }
+      }
+      if (lastIdx >= 0 && dates[lastIdx]) {
+        allSeries.push({
+          name: primary!.name,
+          type: "effectScatter",
+          xAxisIndex: 0,
+          yAxisIndex: 0,
+          symbolSize: 6,
+          rippleEffect: { scale: 3.2, brushType: "stroke", period: 4.5 },
+          itemStyle: { color: tokens.seriesPrimary },
+          tooltip: { show: false },
+          silent: true,
+          data: [[dates[lastIdx], primaryValues![lastIdx]]],
+        });
+      }
+    }
 
     const startValue = focusRange?.[0] ?? dates[0];
     const endValue = focusRange?.[1] ?? dates[dates.length - 1];
 
+    const formatEquityValue = (v: number) =>
+      valueFormat === "index" ? fmtNum(v, 1) : fmtCurrency(v);
+
     return {
-      animationDuration: 350,
+      animation: !reducedMotion,
+      animationDuration: 420,
+      animationDurationUpdate: 320,
+      animationEasingUpdate: "cubicOut",
       backgroundColor: "transparent",
       tooltip: {
         trigger: "axis",
@@ -232,7 +277,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
           const lines = [`<div style="font-weight:600;margin-bottom:4px">${dateLabel}</div>`];
           for (const item of items) {
             const isDd = String(item.seriesName).endsWith(" DD");
-            const formatted = isDd ? `${Number(item.value).toFixed(2)}%` : fmtCurrency(Number(item.value));
+            const formatted = isDd ? `${Number(item.value).toFixed(2)}%` : formatEquityValue(Number(item.value));
             lines.push(
               `<div style="display:flex;justify-content:space-between;gap:14px"><span>${item.marker}${item.seriesName}</span><span style="font-weight:600">${formatted}</span></div>`,
             );
@@ -290,7 +335,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
             color: tokens.textMuted,
             fontFamily: tokens.fontMono,
             fontSize: 10.5,
-            formatter: (v: number) => fmtCurrency(v, true),
+            formatter: (v: number) => (valueFormat === "index" ? fmtNum(v, 1) : fmtCurrency(v, true)),
           },
         },
         {
@@ -329,7 +374,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
       ],
       series: allSeries,
     };
-  }, [dates, strategies, benchmarks, theme, inflationAdjusted, logScale, crises, focusRange, brushMode]);
+  }, [dates, strategies, benchmarks, theme, inflationAdjusted, logScale, crises, focusRange, brushMode, valueFormat, showEndpointPulse]);
 
   return (
     <div style={{ position: "relative" }}>

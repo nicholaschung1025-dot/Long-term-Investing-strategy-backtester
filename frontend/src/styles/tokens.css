@@ -529,8 +529,8 @@ textarea {
 }
 
 .heatmap-cross-tint {
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
-  transition: background-color 120ms ease-out;
+  box-shadow: inset 0 0 0 9999px color-mix(in srgb, var(--accent) 9%, transparent);
+  transition: box-shadow 120ms ease-out;
 }
 
 .heatmap-cell-active {
@@ -540,12 +540,23 @@ textarea {
   transition: box-shadow 120ms ease-out, outline-color 120ms ease-out;
 }
 
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
 /* Ambient motion off when reduced motion is requested */
 @media (prefers-reduced-motion: reduce) {
   .ambient-orb-a,
   .ambient-orb-b,
   .run-progress-bar,
-  .kpi-refresh-flash {
+  .kpi-refresh-flash,
+  .spin {
     animation: none !important;
   }
 }

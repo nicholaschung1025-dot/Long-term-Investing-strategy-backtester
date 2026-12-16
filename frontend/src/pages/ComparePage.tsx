@@ -503,6 +503,8 @@ export const ComparePage: React.FC<ComparePageProps> = ({
               inflationAdjusted={inflationAdjusted}
               logScale={logScale}
               crises={result.strategies[0]?.crisis_breakdown ?? []}
+              valueFormat={base100 ? "index" : "currency"}
+              showEndpointPulse={false}
             />
           </div>
 
