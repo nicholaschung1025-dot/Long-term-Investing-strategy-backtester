@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { GitCompareArrows, Loader2, Play, Trash2 } from "lucide-react";
 import { api } from "../api/client";
 import type {
@@ -10,6 +10,7 @@ import type {
   StrategyNode,
   StrategyPreset,
   StrategyRecord,
+  SingleStrategyResult,
   ThemeMode,
 } from "../api/types";
 import { EquityDrawdownChart } from "../components/charts/EquityDrawdownChart";
@@ -46,6 +47,7 @@ export const ComparePage: React.FC<ComparePageProps> = ({
   const [benchSpy, setBenchSpy] = useState(true);
   const [inflationAdjusted, setInflationAdjusted] = useState(false);
   const [logScale, setLogScale] = useState(false);
+  const [base100, setBase100] = useState(true);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<BacktestRunResponse | null>(null);
@@ -100,6 +102,68 @@ export const ComparePage: React.FC<ComparePageProps> = ({
   };
 
   const allRows = result ? [...result.strategies, ...result.benchmarks] : [];
+
+  // Base 100 normalization: (nav / first_positive_nav) * 100 per compared item.
+  const toBase100 = (nav: number[]): number[] => {
+    const base = nav.find((v) => Number.isFinite(v) && v > 0);
+    if (base === undefined) return nav;
+    return nav.map((v) => (Number.isFinite(v) ? (v / base) * 100 : v));
+  };
+
+  const scaleItem = (item: SingleStrategyResult): SingleStrategyResult =>
+    base100
+      ? {
+          ...item,
+          simulation: {
+            ...item.simulation,
+            nav_nominal: toBase100(item.simulation.nav_nominal),
+            nav_real: toBase100(item.simulation.nav_real),
+          },
+        }
+      : item;
+
+  // Effective span per compared item (strategies + benchmarks), from the non-empty
+  // nav_nominal span on the shared date axis, falling back to active_until for the end.
+  const DAY_MS = 1000 * 60 * 60 * 24;
+  const spanWarning = useMemo(() => {
+    if (!result) return null;
+    const items = [...result.strategies, ...result.benchmarks];
+    if (items.length < 2) return null;
+    const spans: { name: string; start: string; end: string }[] = [];
+    for (const item of items) {
+      const sim = item.simulation;
+      const datesSrc = sim.dates.length ? sim.dates : result.dates;
+      let firstIdx = -1;
+      let lastIdx = -1;
+      for (let i = 0; i < sim.nav_nominal.length; i++) {
+        if (Number.isFinite(sim.nav_nominal[i])) {
+          if (firstIdx === -1) firstIdx = i;
+          lastIdx = i;
+        }
+      }
+      const start = firstIdx >= 0 ? datesSrc[firstIdx] : datesSrc[0];
+      const end = sim.active_until ?? (lastIdx >= 0 ? datesSrc[lastIdx] : undefined);
+      if (start && end) spans.push({ name: item.name, start, end });
+    }
+    if (spans.length < 2) return null;
+    const startTimes = spans.map((s) => new Date(s.start).getTime());
+    const endTimes = spans.map((s) => new Date(s.end).getTime());
+    const minStart = Math.min(...startTimes);
+    const maxStart = Math.max(...startTimes);
+    const minEnd = Math.min(...endTimes);
+    const maxEnd = Math.max(...endTimes);
+    const startGap = Math.round((maxStart - minStart) / DAY_MS);
+    const endGap = Math.round((maxEnd - minEnd) / DAY_MS);
+    if (startGap <= 3 && endGap <= 3) return null;
+    return {
+      startGap,
+      endGap,
+      earliestStart: spans[startTimes.indexOf(minStart)].start,
+      latestStart: spans[startTimes.indexOf(maxStart)].start,
+      earliestEnd: spans[endTimes.indexOf(minEnd)].end,
+      latestEnd: spans[endTimes.indexOf(maxEnd)].end,
+    };
+  }, [result]);
 
   return (
     <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 14 }}>
@@ -225,10 +289,37 @@ export const ComparePage: React.FC<ComparePageProps> = ({
 
       {result && (
         <>
+          {spanWarning && (
+            <div
+              style={{
+                padding: "10px 14px",
+                background: "var(--bg-surface)",
+                border: "1px solid var(--hairline)",
+                borderLeft: "3px solid var(--warning)",
+                borderRadius: 6,
+                color: "var(--warning)",
+                fontSize: 12.5,
+                lineHeight: 1.5,
+              }}
+            >
+              <strong>Date span mismatch:</strong> compared items do not share the same effective window.
+              Starts range {spanWarning.earliestStart} → {spanWarning.latestStart} ({spanWarning.startGap} calendar
+              days apart); ends range {spanWarning.earliestEnd} → {spanWarning.latestEnd} ({spanWarning.endGap}{" "}
+              calendar days apart). Normalized curves and side-by-side metrics may not be directly comparable.
+            </div>
+          )}
           <div className="hairline-panel" style={{ padding: 12 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
               <span className="section-kicker">Synced Equity & Underwater Curves</span>
               <div style={{ display: "flex", gap: 8 }}>
+                <div className="segmented">
+                  <button type="button" className={base100 ? "active" : ""} onClick={() => setBase100(true)}>
+                    Base 100
+                  </button>
+                  <button type="button" className={!base100 ? "active" : ""} onClick={() => setBase100(false)}>
+                    Raw $
+                  </button>
+                </div>
                 <div className="segmented">
                   <button type="button" className={!inflationAdjusted ? "active" : ""} onClick={() => setInflationAdjusted(false)}>
                     Nominal
@@ -249,8 +340,8 @@ export const ComparePage: React.FC<ComparePageProps> = ({
             </div>
             <EquityDrawdownChart
               dates={result.dates}
-              strategies={result.strategies}
-              benchmarks={result.benchmarks}
+              strategies={result.strategies.map(scaleItem)}
+              benchmarks={result.benchmarks.map(scaleItem)}
               theme={theme}
               inflationAdjusted={inflationAdjusted}
               logScale={logScale}
