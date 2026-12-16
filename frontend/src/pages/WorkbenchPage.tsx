@@ -149,6 +149,8 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   };
 
   const primary = runResult?.strategies?.[0] ?? null;
+  const displayCurrency =
+    primary?.fx_exposure?.base_currency ?? (config.fx_enabled ? (config.base_currency ?? "USD") : "USD");
 
   const activeInterval = useMemo(() => {
     if (!primary || !hoveredDate) return null;
@@ -324,6 +326,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
               metrics={primary.metrics}
               simulation={primary.simulation}
               inflationAdjusted={inflationAdjusted}
+              currency={displayCurrency}
             />
 
             {provenanceDrift && provenanceDrift.length > 0 && (
@@ -371,7 +374,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                 )}
                 {diagnostics.min_required_capital !== null && (
                   <div style={{ marginTop: 2 }}>
-                    Minimum capital needed per entry: {fmtCurrency(diagnostics.min_required_capital)}
+                    Minimum capital needed per entry: {fmtCurrency(diagnostics.min_required_capital, false, displayCurrency)}
                   </div>
                 )}
               </div>
@@ -623,7 +626,12 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
             )}
 
             {subTab === "ledger" && (
-              <LedgerTable ledger={primary.simulation.ledger} runId={runResult.run_id} fullRun={runResult} />
+              <LedgerTable
+                ledger={primary.simulation.ledger}
+                runId={runResult.run_id}
+                fullRun={runResult}
+                currency={displayCurrency}
+              />
             )}
 
             {subTab === "risk" && (
@@ -639,7 +647,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                 </div>
                 <div className="mono-num" style={{ fontSize: 12, textAlign: "right" }}>
                   <div>{runResult.alignment_notice.effective_start_date} → {runResult.alignment_notice.effective_end_date}</div>
-                  <div style={{ color: "#64615A" }}>Initial Capital {fmtCurrency(config.initial_capital)}</div>
+                  <div style={{ color: "#64615A" }}>Initial Capital {fmtCurrency(config.initial_capital, false, displayCurrency)}</div>
                 </div>
               </div>
 
@@ -649,14 +657,14 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
 
               <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, marginBottom: 16 }}>
                 {[
-                  ["Ending (Nom / Real)", `${fmtCurrency(primary.metrics.ending_value_nominal)} / ${fmtCurrency(primary.metrics.ending_value_real)}`],
+                  ["Ending (Nom / Real)", `${fmtCurrency(primary.metrics.ending_value_nominal, false, displayCurrency)} / ${fmtCurrency(primary.metrics.ending_value_real, false, displayCurrency)}`],
                   ["TWR CAGR (Nom / Real)", `${fmtPct(primary.metrics.twr_cagr_nominal, 2, true)} / ${fmtPct(primary.metrics.twr_cagr_real, 2, true)}`],
                   ["XIRR (Nom / Real)", `${fmtPct(primary.metrics.xirr_nominal, 2, true)} / ${fmtPct(primary.metrics.xirr_real, 2, true)}`],
                   ["Max Drawdown", `${fmtPct(primary.metrics.max_drawdown, 2)} (${primary.metrics.max_underwater_days}d)`],
                   ["Sharpe / Sortino / Calmar", `${fmtNum(primary.metrics.sharpe_ratio)} / ${fmtNum(primary.metrics.sortino_ratio)} / ${fmtNum(primary.metrics.calmar_ratio)}`],
-                  ["Daily P/L Var (σ)", `${fmtVarianceUsd(primary.metrics.daily_pnl_variance)} (±${fmtCurrency(primary.metrics.daily_pnl_std)})`],
+                  ["Daily P/L Var (σ)", `${fmtVarianceUsd(primary.metrics.daily_pnl_variance, displayCurrency)} (±${fmtCurrency(primary.metrics.daily_pnl_std, false, displayCurrency)})`],
                   ["CVaR 95% / Skew", `${fmtPct(primary.metrics.cvar_95, 2)} / ${fmtNum(primary.metrics.return_skewness, 2)}`],
-                  ["Turnover / Fees", `${fmtPct(primary.metrics.annualized_turnover, 1)} / ${fmtCurrency(primary.metrics.total_fees_slippage)}`],
+                  ["Turnover / Fees", `${fmtPct(primary.metrics.annualized_turnover, 1)} / ${fmtCurrency(primary.metrics.total_fees_slippage, false, displayCurrency)}`],
                 ].map(([label, val]) => (
                   <div key={label} style={{ border: "1px solid #d6d1c4", padding: "6px 8px" }}>
                     <div style={{ fontSize: 10, color: "#64615A", textTransform: "uppercase" }}>{label}</div>

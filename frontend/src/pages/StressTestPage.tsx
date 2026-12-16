@@ -367,7 +367,7 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
                 <div style={{ padding: 14, borderRight: "1px solid var(--hairline)" }}>
                   <div className="section-kicker">Terminal P10 (Real)</div>
                   <div className="mono-num" style={{ fontSize: 20, fontWeight: 600, marginTop: 4 }}>
-                    {fmtCurrency(mcResult.p10_terminal_real)}
+                    {fmtCurrency(mcResult.p10_terminal_real, false, config.fx_enabled ? config.base_currency ?? "USD" : "USD")}
                   </div>
                 </div>
                 <div style={{ padding: 14, borderRight: "1px solid var(--hairline)" }}>
@@ -376,13 +376,13 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
                     className="mono-num"
                     style={{ fontSize: 20, fontWeight: 600, marginTop: 4, color: "var(--positive)" }}
                   >
-                    {fmtCurrency(mcResult.median_terminal_real)}
+                    {fmtCurrency(mcResult.median_terminal_real, false, config.fx_enabled ? config.base_currency ?? "USD" : "USD")}
                   </div>
                 </div>
                 <div style={{ padding: 14 }}>
                   <div className="section-kicker">Terminal P50 (Nominal)</div>
                   <div className="mono-num" style={{ fontSize: 20, fontWeight: 600, marginTop: 4 }}>
-                    {fmtCurrency(mcResult.median_terminal_nominal)}
+                    {fmtCurrency(mcResult.median_terminal_nominal, false, config.fx_enabled ? config.base_currency ?? "USD" : "USD")}
                   </div>
                 </div>
               </div>

@@ -99,6 +99,7 @@ interface KpiRibbonProps {
   simulation?: SimulationResult;
   inflationAdjusted: boolean;
   survivalRate?: number | null;
+  currency?: string;
 }
 
 export const KpiRibbon: React.FC<KpiRibbonProps> = ({
@@ -106,6 +107,7 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
   simulation,
   inflationAdjusted,
   survivalRate,
+  currency = "USD",
 }) => {
   const endingTarget = inflationAdjusted ? metrics.ending_value_real : metrics.ending_value_nominal;
   const cagrTarget = inflationAdjusted ? metrics.twr_cagr_real : metrics.twr_cagr_nominal;
@@ -183,10 +185,10 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginTop: 4, gap: 8 }}>
           <div>
             <div className="mono-num" style={{ fontSize: 20, fontWeight: 600 }}>
-              {fmtCurrency(animEnding)}
+              {fmtCurrency(animEnding, false, currency)}
             </div>
             <div className="mono-num" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-              In {fmtCurrency(metrics.total_contributed, true)} · Out {fmtCurrency(metrics.total_withdrawn, true)}
+              In {fmtCurrency(metrics.total_contributed, true, currency)} · Out {fmtCurrency(metrics.total_withdrawn, true, currency)}
             </div>
           </div>
           <MicroSparkline values={navSeries} stroke="var(--series-primary)" fill="var(--accent-tint)" />
@@ -245,7 +247,7 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
           {fmtPct(animXirr, 2, true)}
         </div>
         <div className="mono-num" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-          Net Div {fmtCurrency(metrics.net_dividends, true)} · Tax {fmtCurrency(metrics.dividend_tax_paid, true)}
+          Net Div {fmtCurrency(metrics.net_dividends, true, currency)} · Tax {fmtCurrency(metrics.dividend_tax_paid, true, currency)}
         </div>
         </div>
         <KpiHoverGlow active={hoveredIdx === 2} />
@@ -298,7 +300,7 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
           {fmtNum(animSharpe)} <span style={{ fontSize: 13, color: "var(--text-muted)", fontWeight: 400 }}>/ {fmtNum(metrics.sortino_ratio)}</span>
         </div>
         <div className="mono-num" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-          Calmar {fmtNum(metrics.calmar_ratio)} · Turn {fmtPct(metrics.annualized_turnover, 1)} · Fees {fmtCurrency(metrics.total_fees_slippage, true)}
+          Calmar {fmtNum(metrics.calmar_ratio)} · Turn {fmtPct(metrics.annualized_turnover, 1)} · Fees {fmtCurrency(metrics.total_fees_slippage, true, currency)}
         </div>
         </div>
         <KpiHoverGlow active={hoveredIdx === 4} />
@@ -315,15 +317,15 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
           borderRight: "1px solid var(--hairline)",
           borderBottom: "1px solid var(--hairline)",
         }}
-        title={`Exact Daily P/L Variance: ${(metrics.daily_pnl_variance ?? 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} USD² | Daily Ret Var: ${((metrics.daily_return_variance ?? 0) * 10000).toFixed(4)} bps² | CVaR 95%: ${fmtPct(metrics.cvar_95 ?? 0, 2)} | Skewness: ${metrics.return_skewness !== null && metrics.return_skewness !== undefined ? metrics.return_skewness.toFixed(2) : "—"}`}
+        title={`Exact Daily P/L Variance: ${(metrics.daily_pnl_variance ?? 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${currency}² | Daily Ret Var: ${((metrics.daily_return_variance ?? 0) * 10000).toFixed(4)} bps² | CVaR 95%: ${fmtPct(metrics.cvar_95 ?? 0, 2)} | Skewness: ${metrics.return_skewness !== null && metrics.return_skewness !== undefined ? metrics.return_skewness.toFixed(2) : "—"}`}
       >
         <div style={{ position: "relative", zIndex: 1 }}>
         <div className="section-kicker">P/L Variance · CVaR 95%</div>
         <div className="mono-num" style={{ fontSize: 20, fontWeight: 600, marginTop: 4 }}>
-          {fmtVarianceUsd(animPnlVar)}
+          {fmtVarianceUsd(animPnlVar, currency)}
         </div>
         <div className="mono-num" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-          Daily σ ±{fmtCurrency(metrics.daily_pnl_std ?? 0)} · CVaR95 {fmtPct(metrics.cvar_95 ?? 0, 2)}
+          Daily σ ±{fmtCurrency(metrics.daily_pnl_std ?? 0, false, currency)} · CVaR95 {fmtPct(metrics.cvar_95 ?? 0, 2)}
         </div>
         </div>
         <KpiHoverGlow active={hoveredIdx === 5} />

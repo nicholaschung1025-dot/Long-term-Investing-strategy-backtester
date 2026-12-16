@@ -243,3 +243,14 @@ describe("MacroOperand support", () => {
     expect(sweepPaths).toContain("node:if_macro:conditions[0].right.value");
   });
 });
+
+describe("currency and variance formatters", () => {
+  it("formats currency and P/L variance using active base currency", () => {
+    expect(fmtVarianceUsd(2500)).toBe("2.5K USD²");
+    expect(fmtVarianceUsd(2500, "hkd")).toBe("2.5K HKD²");
+    expect(fmtVarianceUsd(500, "JPY")).toBe("500 JPY²");
+    expect(fmtCurrency(1234, false, "JPY")).toMatch(/1,234/);
+    expect(fmtCurrency(1234, false, "HKD")).toContain("HK");
+    expect(fmtPct(0.0525, 2, true)).toBe("+5.25%");
+  });
+});

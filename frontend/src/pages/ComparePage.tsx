@@ -538,18 +538,21 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                   <th style={{ padding: "6px 8px" }}>Sharpe</th>
                   <th style={{ padding: "6px 8px" }}>Sortino</th>
                   <th style={{ padding: "6px 8px" }}>Calmar</th>
-                  <th style={{ padding: "6px 8px" }}>P/L Var (USD²)</th>
+                  <th style={{ padding: "6px 8px" }}>
+                    P/L Var ({sharedConfig.fx_enabled ? (sharedConfig.base_currency ?? "USD") : "USD"}²)
+                  </th>
                   <th style={{ padding: "6px 8px" }}>Turnover</th>
                 </tr>
               </thead>
               <tbody>
                 {allRows.map((row) => {
                   const m = row.metrics;
+                  const rowCurrency = row.fx_exposure?.base_currency ?? (sharedConfig.fx_enabled ? sharedConfig.base_currency ?? "USD" : "USD");
                   return (
                     <tr key={row.name} style={{ borderBottom: "1px solid var(--hairline)" }}>
                       <td style={{ padding: "7px 8px", fontWeight: 600 }}>{row.name}</td>
                       <td className="mono-num" style={{ padding: "7px 8px", textAlign: "right" }}>
-                        {fmtCurrency(inflationAdjusted ? m.ending_value_real : m.ending_value_nominal)}
+                        {fmtCurrency(inflationAdjusted ? m.ending_value_real : m.ending_value_nominal, false, rowCurrency)}
                       </td>
                       <td
                         className="mono-num"
@@ -582,9 +585,9 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                       <td
                         className="mono-num"
                         style={{ padding: "7px 8px", textAlign: "right" }}
-                        title={`${(m.daily_pnl_variance ?? 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} USD²`}
+                        title={`${(m.daily_pnl_variance ?? 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${rowCurrency}²`}
                       >
-                        {fmtVarianceUsd(m.daily_pnl_variance ?? 0)}
+                        {fmtVarianceUsd(m.daily_pnl_variance ?? 0, rowCurrency)}
                       </td>
                       <td className="mono-num" style={{ padding: "7px 8px", textAlign: "right" }}>
                         {fmtPct(m.annualized_turnover, 1)}

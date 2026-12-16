@@ -1,20 +1,31 @@
 import type { ThemeMode } from "../api/types";
 
-export function fmtCurrency(val: number | null | undefined, compact = false): string {
+function normalizeCurrencyCode(currency?: string): string {
+  const code = (currency || "USD").trim().toUpperCase();
+  return code || "USD";
+}
+
+export function fmtCurrency(val: number | null | undefined, compact = false, currency = "USD"): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return "—";
-  if (compact && Math.abs(val) >= 1_000_000) {
-    return new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency: "USD",
-      notation: "compact",
-      maximumFractionDigits: 2,
-    }).format(val);
+  const ccy = normalizeCurrencyCode(currency);
+  const opts: Intl.NumberFormatOptions =
+    compact && Math.abs(val) >= 1_000_000
+      ? {
+          style: "currency",
+          currency: ccy,
+          notation: "compact",
+          maximumFractionDigits: 2,
+        }
+      : {
+          style: "currency",
+          currency: ccy,
+          maximumFractionDigits: Math.abs(val) >= 1000 ? 0 : 2,
+        };
+  try {
+    return new Intl.NumberFormat("en-US", opts).format(val);
+  } catch {
+    return new Intl.NumberFormat("en-US", { ...opts, currency: "USD" }).format(val);
   }
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    maximumFractionDigits: Math.abs(val) >= 1000 ? 0 : 2,
-  }).format(val);
 }
 
 export function fmtPct(val: number | null | undefined, digits = 2, signed = false): string {
@@ -29,16 +40,17 @@ export function fmtNum(val: number | null | undefined, digits = 2): string {
   return val.toFixed(digits);
 }
 
-export function fmtVarianceUsd(val: number | null | undefined): string {
+export function fmtVarianceUsd(val: number | null | undefined, currency = "USD"): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return "—";
+  const ccy = normalizeCurrencyCode(currency);
   if (Math.abs(val) < 1000) {
-    return `${val.toFixed(0)} USD²`;
+    return `${val.toFixed(0)} ${ccy}²`;
   }
   const formatted = new Intl.NumberFormat("en-US", {
     notation: "compact",
     maximumFractionDigits: 2,
   }).format(val);
-  return `${formatted} USD²`;
+  return `${formatted} ${ccy}²`;
 }
 
 export interface ChartThemePalette {

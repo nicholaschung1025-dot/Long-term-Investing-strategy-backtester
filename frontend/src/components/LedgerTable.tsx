@@ -8,9 +8,10 @@ interface LedgerTableProps {
   ledger: LedgerEntry[];
   runId: string | null;
   fullRun?: BacktestRunResponse | null;
+  currency?: string;
 }
 
-export const LedgerTable: React.FC<LedgerTableProps> = ({ ledger, runId, fullRun }) => {
+export const LedgerTable: React.FC<LedgerTableProps> = ({ ledger, runId, fullRun, currency = "USD" }) => {
   const [typeFilter, setTypeFilter] = useState<string>("ALL");
   const [symbolQuery, setSymbolQuery] = useState<string>("");
   const [page, setPage] = useState(0);
@@ -140,7 +141,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({ ledger, runId, fullRun
                   {row.shares_delta !== 0 ? row.shares_delta.toFixed(4) : "—"}
                 </td>
                 <td className="mono-num" style={{ padding: "6px 8px", textAlign: "right" }}>
-                  {row.price > 0 ? fmtCurrency(row.price) : "—"}
+                  {row.price > 0 ? fmtCurrency(row.price, false, currency) : "—"}
                 </td>
                 <td
                   className="mono-num"
@@ -150,10 +151,10 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({ ledger, runId, fullRun
                     color: row.net_cash_impact >= 0 ? "var(--positive)" : "var(--negative)",
                   }}
                 >
-                  {fmtCurrency(row.net_cash_impact)}
+                  {fmtCurrency(row.net_cash_impact, false, currency)}
                 </td>
                 <td className="mono-num" style={{ padding: "6px 8px", textAlign: "right", color: "var(--text-muted)" }}>
-                  {fmtCurrency(row.fee_slippage + row.tax)}
+                  {fmtCurrency(row.fee_slippage + row.tax, false, currency)}
                 </td>
                 <td style={{ padding: "6px 8px", color: "var(--text-muted)", maxWidth: 260 }}>{row.notes}</td>
               </tr>
