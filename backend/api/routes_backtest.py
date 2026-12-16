@@ -27,9 +27,19 @@ from backend.engine.analytics import (
 from backend.engine.ast import StrategyNode, get_builtin_presets, validate_strategy_tree
 from backend.engine.config import BacktestConfig, RebalanceConfig
 from backend.engine.metrics import MetricsSummary, compute_metrics
-from backend.engine.montecarlo import MonteCarloRequest, MonteCarloResult, run_monte_carlo
+from backend.engine.montecarlo import (
+    MonteCarloCancelledError,
+    MonteCarloRequest,
+    MonteCarloResult,
+    run_monte_carlo,
+)
 from backend.engine.simulator import MarketFrame, SimulationResult, run_simulation
-from backend.engine.sweep import SweepRequest, SweepResult, run_parameter_sweep
+from backend.engine.sweep import (
+    SweepCancelledError,
+    SweepRequest,
+    SweepResult,
+    run_parameter_sweep,
+)
 from backend.storage.db import RunDetailRecord, RunSummaryRecord
 
 from .routes_data import AppContext, get_ctx
@@ -105,12 +115,28 @@ class SweepApiResponse(BaseModel):
 
 class SweepJobStatus(BaseModel):
     job_id: str
-    status: Literal["running", "done", "error"]
+    status: Literal["running", "done", "error", "cancelled"]
     completed: int
     total: int
     alignment_notice: AlignmentNotice | None = None
     result: SweepResult | None = None
     error: str | None = None
+
+
+class MonteCarloJobStatus(BaseModel):
+    job_id: str
+    status: Literal["running", "done", "error", "cancelled"]
+    completed: int
+    total: int
+    alignment_notice: AlignmentNotice | None = None
+    result: MonteCarloResult | None = None
+    error: str | None = None
+
+
+class _JobEntry:
+    def __init__(self, status: SweepJobStatus | MonteCarloJobStatus) -> None:
+        self.status = status
+        self.cancel_event = threading.Event()
 
 
 def _prepare_sweep(
@@ -147,12 +173,66 @@ def _prepare_sweep(
     return val, _loader, captured_notice
 
 
-def _job_store(request: Request) -> dict[str, Any]:
-    store = getattr(request.app.state, "sweep_jobs", None)
+def _prepare_montecarlo(
+    payload: MonteCarloApiRequest, ctx: AppContext
+) -> tuple[Any, MarketFrame, AlignmentNotice]:
+    offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
+    try:
+        val = validate_strategy_tree(payload.tree)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    symbols = set(val.symbols)
+    if payload.config.dca.drawdown_boost_symbol:
+        symbols.add(payload.config.dca.drawdown_boost_symbol)
+
+    try:
+        market, notice = align_market_frame(
+            symbols=sorted(symbols),
+            start_date=payload.config.start_date,
+            end_date=payload.config.end_date,
+            warmup_days=val.max_warmup_days,
+            inflation_mode=payload.config.inflation_mode,
+            fixed_inflation_rate=payload.config.fixed_inflation_rate,
+            cash_yield_mode=payload.config.cash_yield_mode,
+            cache_mgr=ctx.cache_mgr,
+            offline_only=offline,
+            macro_series=val.macro_series,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return val, market, notice
+
+
+def _job_store(request: Request, attr: str = "sweep_jobs") -> dict[str, Any]:
+    store = getattr(request.app.state, attr, None)
     if store is None:
         store = {"lock": threading.Lock(), "jobs": OrderedDict()}
-        request.app.state.sweep_jobs = store
+        setattr(request.app.state, attr, store)
     return store
+
+
+def _register_job(
+    store: dict[str, Any],
+    job_id: str,
+    status: SweepJobStatus | MonteCarloJobStatus,
+) -> tuple[_JobEntry, SweepJobStatus | MonteCarloJobStatus]:
+    entry = _JobEntry(status)
+    with store["lock"]:
+        jobs: OrderedDict[str, _JobEntry] = store["jobs"]
+        if len(jobs) >= MAX_SWEEP_JOBS:
+            for key, existing in list(jobs.items()):
+                if existing.status.status != "running":
+                    del jobs[key]
+                    break
+            else:
+                jobs.popitem(last=False)
+        jobs[job_id] = entry
+        snapshot = entry.status.model_copy(deep=True)
+    return entry, snapshot
 
 
 def _resolve_preset(value: str):
@@ -343,42 +423,110 @@ def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunRe
 
 
 @router.post("/backtest/monte-carlo", response_model=MonteCarloApiResponse)
+@router.post("/backtest/montecarlo", response_model=MonteCarloApiResponse)
 def run_monte_carlo_endpoint(
     payload: MonteCarloApiRequest, request: Request
 ) -> MonteCarloApiResponse:
     # 先執行歷史回測取得真實日報酬與總經對齊序列，再做 Paired Block Bootstrap
     ctx = get_ctx(request)
-    offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
-    try:
-        val = validate_strategy_tree(payload.tree)
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    symbols = set(val.symbols)
-    if payload.config.dca.drawdown_boost_symbol:
-        symbols.add(payload.config.dca.drawdown_boost_symbol)
-
-    try:
-        market, notice = align_market_frame(
-            symbols=sorted(symbols),
-            start_date=payload.config.start_date,
-            end_date=payload.config.end_date,
-            warmup_days=val.max_warmup_days,
-            inflation_mode=payload.config.inflation_mode,
-            fixed_inflation_rate=payload.config.fixed_inflation_rate,
-            cash_yield_mode=payload.config.cash_yield_mode,
-            cache_mgr=ctx.cache_mgr,
-            offline_only=offline,
-            macro_series=val.macro_series,
-        )
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
+    val, market, notice = _prepare_montecarlo(payload, ctx)
     sim = run_simulation(val.tree, payload.config, market)
     mc = run_monte_carlo(sim, market, payload.config, payload.monte_carlo)
     return MonteCarloApiResponse(alignment_notice=notice, result=mc)
+
+
+@router.post("/backtest/montecarlo/jobs", response_model=MonteCarloJobStatus)
+@router.post("/backtest/monte-carlo/jobs", response_model=MonteCarloJobStatus)
+def create_monte_carlo_job(
+    payload: MonteCarloApiRequest, request: Request
+) -> MonteCarloJobStatus:
+    ctx = get_ctx(request)
+    val, market, notice = _prepare_montecarlo(payload, ctx)
+    job_id = uuid.uuid4().hex
+    job = MonteCarloJobStatus(
+        job_id=job_id,
+        status="running",
+        completed=0,
+        total=payload.monte_carlo.horizon_years * 12,
+        alignment_notice=notice,
+    )
+    store = _job_store(request, "mc_jobs")
+    entry, snapshot = _register_job(store, job_id, job)
+
+    def _run() -> None:
+        def _on_progress(completed: int, total_steps: int) -> None:
+            with store["lock"]:
+                current = store["jobs"].get(job_id)
+                if current is not None:
+                    current.status.completed = completed
+                    current.status.total = total_steps
+
+        try:
+            if entry.cancel_event.is_set():
+                raise MonteCarloCancelledError()
+            sim = run_simulation(val.tree, payload.config, market)
+            result = run_monte_carlo(
+                sim,
+                market,
+                payload.config,
+                payload.monte_carlo,
+                on_progress=_on_progress,
+                cancel_event=entry.cancel_event,
+            )
+        except MonteCarloCancelledError:
+            with store["lock"]:
+                current = store["jobs"].get(job_id)
+                if current is not None:
+                    current.status.status = "cancelled"
+        except Exception as exc:  # noqa: BLE001
+            with store["lock"]:
+                current = store["jobs"].get(job_id)
+                if current is not None and current.status.status != "cancelled":
+                    current.status.status = "error"
+                    current.status.error = str(exc)
+        else:
+            with store["lock"]:
+                current = store["jobs"].get(job_id)
+                if current is not None:
+                    if current.cancel_event.is_set():
+                        current.status.status = "cancelled"
+                    else:
+                        current.status.status = "done"
+                        current.status.result = result
+                        current.status.completed = current.status.total
+                        current.status.alignment_notice = notice
+
+    threading.Thread(target=_run, daemon=True).start()
+    return snapshot
+
+
+@router.get("/backtest/montecarlo/jobs/{job_id}", response_model=MonteCarloJobStatus)
+@router.get("/backtest/monte-carlo/jobs/{job_id}", response_model=MonteCarloJobStatus)
+def get_monte_carlo_job(job_id: str, request: Request) -> MonteCarloJobStatus:
+    store = _job_store(request, "mc_jobs")
+    with store["lock"]:
+        entry = store["jobs"].get(job_id)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Monte Carlo job not found")
+        return entry.status.model_copy(deep=True)
+
+
+@router.post(
+    "/backtest/montecarlo/jobs/{job_id}/cancel", response_model=MonteCarloJobStatus
+)
+@router.post(
+    "/backtest/monte-carlo/jobs/{job_id}/cancel", response_model=MonteCarloJobStatus
+)
+def cancel_monte_carlo_job(job_id: str, request: Request) -> MonteCarloJobStatus:
+    store = _job_store(request, "mc_jobs")
+    with store["lock"]:
+        entry = store["jobs"].get(job_id)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Monte Carlo job not found")
+        entry.cancel_event.set()
+        if entry.status.status == "running":
+            entry.status.status = "cancelled"
+        return entry.status.model_copy(deep=True)
 
 
 @router.post("/backtest/sweep", response_model=SweepApiResponse)
@@ -423,24 +571,15 @@ def create_sweep_job(payload: SweepApiRequest, request: Request) -> SweepJobStat
     )
 
     store = _job_store(request)
-    with store["lock"]:
-        jobs: OrderedDict[str, SweepJobStatus] = store["jobs"]
-        if len(jobs) >= MAX_SWEEP_JOBS:
-            for key, existing in list(jobs.items()):
-                if existing.status != "running":
-                    del jobs[key]
-                    break
-            else:
-                jobs.popitem(last=False)
-        jobs[job_id] = job
-        snapshot = job.model_copy(deep=True)
+    entry, snapshot = _register_job(store, job_id, job)
 
     def _run() -> None:
         def _on_progress(completed: int, total_cells: int) -> None:
             with store["lock"]:
-                if job_id in store["jobs"]:
-                    jobs[job_id].completed = completed
-                    jobs[job_id].total = total_cells
+                current = store["jobs"].get(job_id)
+                if current is not None:
+                    current.status.completed = completed
+                    current.status.total = total_cells
 
         try:
             result = run_parameter_sweep(
@@ -449,20 +588,31 @@ def create_sweep_job(payload: SweepApiRequest, request: Request) -> SweepJobStat
                 loader,
                 payload.sweep,
                 on_progress=_on_progress,
+                cancel_event=entry.cancel_event,
             )
+        except SweepCancelledError:
+            with store["lock"]:
+                current = store["jobs"].get(job_id)
+                if current is not None:
+                    current.status.status = "cancelled"
         except Exception as exc:  # noqa: BLE001
             with store["lock"]:
-                if job_id in store["jobs"]:
-                    jobs[job_id].status = "error"
-                    jobs[job_id].error = str(exc)
+                current = store["jobs"].get(job_id)
+                if current is not None and current.status.status != "cancelled":
+                    current.status.status = "error"
+                    current.status.error = str(exc)
         else:
             with store["lock"]:
-                if job_id in store["jobs"]:
-                    jobs[job_id].status = "done"
-                    jobs[job_id].result = result
-                    jobs[job_id].completed = jobs[job_id].total
-                    if captured_notice:
-                        jobs[job_id].alignment_notice = captured_notice[-1]
+                current = store["jobs"].get(job_id)
+                if current is not None:
+                    if current.cancel_event.is_set():
+                        current.status.status = "cancelled"
+                    else:
+                        current.status.status = "done"
+                        current.status.result = result
+                        current.status.completed = current.status.total
+                        if captured_notice:
+                            current.status.alignment_notice = captured_notice[-1]
 
     threading.Thread(target=_run, daemon=True).start()
     return snapshot
@@ -472,10 +622,23 @@ def create_sweep_job(payload: SweepApiRequest, request: Request) -> SweepJobStat
 def get_sweep_job(job_id: str, request: Request) -> SweepJobStatus:
     store = _job_store(request)
     with store["lock"]:
-        job = store["jobs"].get(job_id)
-        if job is None:
+        entry = store["jobs"].get(job_id)
+        if entry is None:
             raise HTTPException(status_code=404, detail="Sweep job not found")
-        return job.model_copy(deep=True)
+        return entry.status.model_copy(deep=True)
+
+
+@router.post("/backtest/sweep/jobs/{job_id}/cancel", response_model=SweepJobStatus)
+def cancel_sweep_job(job_id: str, request: Request) -> SweepJobStatus:
+    store = _job_store(request)
+    with store["lock"]:
+        entry = store["jobs"].get(job_id)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Sweep job not found")
+        entry.cancel_event.set()
+        if entry.status.status == "running":
+            entry.status.status = "cancelled"
+        return entry.status.model_copy(deep=True)
 
 
 @router.get("/runs", response_model=list[RunSummaryRecord])

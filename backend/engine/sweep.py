@@ -11,7 +11,8 @@ import itertools
 import math
 import os
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -31,6 +32,10 @@ METRIC_KEYS = (
     "twr_cagr_real",
 )
 SweepValue = int | float | str
+
+
+class SweepCancelledError(Exception):
+    pass
 
 
 class _Model(BaseModel):
@@ -175,7 +180,13 @@ def run_parameter_sweep(
     *,
     on_progress: Callable[[int, int], None] | None = None,
     max_workers: int | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> SweepResult:
+    def _raise_if_cancelled() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise SweepCancelledError()
+
+    _raise_if_cancelled()
     # 1. 先展開所有格點組合並求出所需之全部股票與最大指標 warmup 天數，一次載入共用 MarketFrame
     base = validate_strategy_tree(tree)
     cells = _build_grid(base.tree.model_dump(), config, req)
@@ -188,7 +199,9 @@ def run_parameter_sweep(
             symbols.add(cell_config.dca.drawdown_boost_symbol)
         max_warmup = max(max_warmup, warmup)
 
+    _raise_if_cancelled()
     market = market_loader(sorted(symbols), max_warmup)
+    _raise_if_cancelled()
 
     x_axis = req.axes[0]
     y_axis = req.axes[1] if len(req.axes) > 1 else None
@@ -202,32 +215,61 @@ def run_parameter_sweep(
     total_cells = len(cells)
 
     def _evaluate(flat_index: int) -> tuple[int, dict[str, float | None], float | None]:
+        _raise_if_cancelled()
         cell_tree, cell_config, _symbols, _warmup = cells[flat_index]
         result = run_simulation(cell_tree, cell_config, market)
+        _raise_if_cancelled()
         summary = compute_metrics(
             result, market, initial_capital=cell_config.initial_capital
         )
+        _raise_if_cancelled()
         values = {key: _metric_value(summary, key) for key in METRIC_KEYS}
         return flat_index, values, _metric_value(summary, req.metric)
 
     evaluated: dict[int, tuple[dict[str, float | None], float | None]] = {}
     if total_cells > 1 and (max_workers is None or max_workers > 1):
         workers = min(max_workers or (os.cpu_count() or 4), total_cells, 8)
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(_evaluate, i) for i in range(total_cells)]
+        pool = ThreadPoolExecutor(max_workers=workers)
+        futures = []
+        try:
+            for flat_index in range(total_cells):
+                _raise_if_cancelled()
+                futures.append(pool.submit(_evaluate, flat_index))
             completed = 0
-            for future in as_completed(futures):
-                flat_index, values, score = future.result()
-                evaluated[flat_index] = (values, score)
-                completed += 1
-                if on_progress is not None:
-                    on_progress(completed, total_cells)
+            pending = set(futures)
+            while pending:
+                _raise_if_cancelled()
+                done, pending = wait(
+                    pending, timeout=0.05, return_when=FIRST_COMPLETED
+                )
+                _raise_if_cancelled()
+                for future in done:
+                    flat_index, values, score = future.result()
+                    evaluated[flat_index] = (values, score)
+                    completed += 1
+                    if on_progress is not None:
+                        on_progress(completed, total_cells)
+                    _raise_if_cancelled()
+        except SweepCancelledError:
+            for future in futures:
+                future.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise
+        else:
+            pool.shutdown(wait=True)
     else:
         for flat_index in range(total_cells):
+            _raise_if_cancelled()
             _, values, score = _evaluate(flat_index)
             evaluated[flat_index] = (values, score)
             if on_progress is not None:
                 on_progress(flat_index + 1, total_cells)
+            _raise_if_cancelled()
 
     best: SweepBestPoint | None = None
     for flat_index in range(total_cells):
