@@ -103,6 +103,58 @@ function defaultAsset(symbol = "SPY"): AssetNode {
   return { id: genNodeId("as"), type: "asset", symbol };
 }
 
+/* Mirror of backend/engine/ast.py _DEFAULT_WARMUP_WINDOWS + _operand_warmup(). */
+const INDICATOR_DEFAULT_WARMUP: Partial<Record<IndicatorKind, number>> = {
+  rsi: 14,
+  bb_upper: 20,
+  bb_mid: 20,
+  bb_lower: 20,
+  atr: 14,
+  adx: 14,
+  plus_di: 14,
+  minus_di: 14,
+  stoch_k: 14,
+  stoch_d: 14,
+  willr: 14,
+  cci: 20,
+  macd: 35,
+  macd_signal: 35,
+  macd_hist: 35,
+};
+
+export function estimateOperandWarmupDays(operand: Operand): number {
+  if (operand.kind === "constant") return 0;
+  if (operand.kind === "macro") return operand.window ?? 0;
+  if (operand.indicator === "price" || operand.indicator === "obv") return 0;
+  const warmup =
+    operand.window ??
+    (operand.indicator === "drawdown" ? 0 : INDICATOR_DEFAULT_WARMUP[operand.indicator] ?? 0);
+  return operand.timeframe === "weekly" ? warmup * 5 : warmup;
+}
+
+export function estimateTreeWarmupDays(node: StrategyNode): number {
+  const walk = (cur: StrategyNode): number => {
+    if (cur.type === "asset") return 0;
+    if (cur.type === "weight") {
+      const own = cur.method === "inverse_vol" ? cur.lookback_days ?? 0 : 0;
+      return Math.max(own, ...cur.children.map(walk));
+    }
+    if (cur.type === "filter_rank") {
+      const extra = cur.weight_method === "inverse_vol" ? cur.vol_lookback_days ?? 0 : 0;
+      return Math.max(cur.window, extra, ...cur.candidates.map(walk));
+    }
+    const condWarmup = Math.max(
+      0,
+      ...cur.conditions.flatMap((c) => [
+        estimateOperandWarmupDays(c.left),
+        estimateOperandWarmupDays(c.right),
+      ]),
+    );
+    return Math.max(condWarmup, walk(cur.then_branch), walk(cur.else_branch));
+  };
+  return walk(node);
+}
+
 function defaultWeight(): WeightNode {
   return {
     id: genNodeId("wt"),
@@ -995,6 +1047,7 @@ export const StrategyTreeEditor: React.FC<StrategyTreeEditorProps> = ({
   availableSymbols = [],
 }) => {
   const strategySymbols = React.useMemo(() => collectTreeAssetSymbols(tree), [tree]);
+  const warmupDays = React.useMemo(() => estimateTreeWarmupDays(tree), [tree]);
   const [mode, setMode] = useState<"visual" | "json">("visual");
   const [jsonText, setJsonText] = useState<string>(() => JSON.stringify(tree, null, 2));
   const [jsonErr, setJsonErr] = useState<string | null>(null);
@@ -1066,6 +1119,21 @@ export const StrategyTreeEditor: React.FC<StrategyTreeEditorProps> = ({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          <span
+            className="mono-num"
+            title="Estimated warmup days required before signals are valid (client-side estimate)"
+            style={{
+              padding: "3px 8px",
+              borderRadius: 999,
+              fontSize: 11,
+              whiteSpace: "nowrap",
+              color: "var(--text-muted)",
+              background: "var(--bg-surface)",
+              border: "1px solid var(--hairline)",
+            }}
+          >
+            {warmupDays > 0 ? `Est. Warmup: ~${warmupDays}d` : "0d"}
+          </span>
           {onUndo && (
             <button
               type="button"
