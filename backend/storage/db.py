@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import json
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -71,6 +72,7 @@ class Database:
         self.runs_dir = Path(runs_dir)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.runs_dir.mkdir(parents=True, exist_ok=True)
+        self._jobs_lock = threading.Lock()
         self._init_schema()
         self.seed_presets()
 
@@ -125,8 +127,35 @@ class Database:
                     row_count INTEGER NOT NULL,
                     last_fetched_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS async_jobs (
+                    job_id TEXT PRIMARY KEY,
+                    job_type TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    completed INTEGER NOT NULL,
+                    total INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
+            stale_rows = conn.execute(
+                "SELECT job_id, payload_json FROM async_jobs WHERE status = 'running'"
+            ).fetchall()
+            if stale_rows:
+                now = _now_iso()
+                for row in stale_rows:
+                    payload = json.loads(row["payload_json"])
+                    payload["status"] = "error"
+                    payload["error"] = "Server restarted while job was running"
+                    conn.execute(
+                        """
+                        UPDATE async_jobs
+                        SET status = 'error', payload_json = ?, updated_at = ?
+                        WHERE job_id = ?
+                        """,
+                        (json.dumps(payload), now, row["job_id"]),
+                    )
 
     def seed_presets(self) -> None:
         now = _now_iso()
@@ -547,3 +576,64 @@ class Database:
             )
             for row in rows
         ]
+
+    # -- Async Job Snapshots ----------------------------------------------
+    def upsert_job(
+        self,
+        *,
+        job_id: str,
+        job_type: str,
+        status: str,
+        completed: int,
+        total: int,
+        payload: dict[str, Any],
+        max_jobs: int = 64,
+    ) -> None:
+        now = _now_iso()
+        with self._jobs_lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO async_jobs
+                (job_id, job_type, status, completed, total, payload_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET
+                    job_type = excluded.job_type,
+                    status = excluded.status,
+                    completed = excluded.completed,
+                    total = excluded.total,
+                    payload_json = excluded.payload_json,
+                    updated_at = excluded.updated_at
+                """,
+                (job_id, job_type, status, completed, total, json.dumps(payload), now),
+            )
+            if max_jobs > 0:
+                conn.execute(
+                    """
+                    DELETE FROM async_jobs
+                    WHERE status != 'running'
+                      AND job_id NOT IN (
+                          SELECT job_id FROM async_jobs
+                          WHERE status != 'running'
+                          ORDER BY updated_at DESC, rowid DESC
+                          LIMIT ?
+                      )
+                    """,
+                    (max_jobs,),
+                )
+
+    def get_job(
+        self, job_id: str, *, job_type: str | None = None
+    ) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            if job_type is None:
+                row = conn.execute(
+                    "SELECT payload_json FROM async_jobs WHERE job_id = ?", (job_id,)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT payload_json FROM async_jobs WHERE job_id = ? AND job_type = ?",
+                    (job_id, job_type),
+                ).fetchone()
+        if row is None:
+            return None
+        return json.loads(row["payload_json"])

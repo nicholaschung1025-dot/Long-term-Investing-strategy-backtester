@@ -235,6 +235,21 @@ def _register_job(
     return entry, snapshot
 
 
+def _persist_job(
+    ctx: AppContext,
+    job_type: str,
+    status: SweepJobStatus | MonteCarloJobStatus,
+) -> None:
+    ctx.db.upsert_job(
+        job_id=status.job_id,
+        job_type=job_type,
+        status=status.status,
+        completed=status.completed,
+        total=status.total,
+        payload=status.model_dump(mode="json"),
+    )
+
+
 def _resolve_preset(value: str):
     key = value.strip().lower()
     for preset in get_builtin_presets():
@@ -452,15 +467,27 @@ def create_monte_carlo_job(
     )
     store = _job_store(request, "mc_jobs")
     entry, snapshot = _register_job(store, job_id, job)
+    _persist_job(ctx, "montecarlo", job)
 
     def _run() -> None:
+        last_persisted_pct = [0]
+
         def _on_progress(completed: int, total_steps: int) -> None:
             with store["lock"]:
                 current = store["jobs"].get(job_id)
-                if current is not None:
-                    current.status.completed = completed
-                    current.status.total = total_steps
+                if current is None:
+                    return
+                current.status.completed = completed
+                current.status.total = total_steps
+                pct = (completed * 100 // total_steps) if total_steps > 0 else 100
+                snapshot = None
+                if completed >= total_steps or pct - last_persisted_pct[0] >= 10:
+                    last_persisted_pct[0] = pct
+                    snapshot = current.status.model_copy(deep=True)
+            if snapshot is not None:
+                _persist_job(ctx, "montecarlo", snapshot)
 
+        terminal: MonteCarloJobStatus | None = None
         try:
             if entry.cancel_event.is_set():
                 raise MonteCarloCancelledError()
@@ -478,12 +505,15 @@ def create_monte_carlo_job(
                 current = store["jobs"].get(job_id)
                 if current is not None:
                     current.status.status = "cancelled"
+                    terminal = current.status.model_copy(deep=True)
         except Exception as exc:  # noqa: BLE001
             with store["lock"]:
                 current = store["jobs"].get(job_id)
-                if current is not None and current.status.status != "cancelled":
-                    current.status.status = "error"
-                    current.status.error = str(exc)
+                if current is not None:
+                    if current.status.status != "cancelled":
+                        current.status.status = "error"
+                        current.status.error = str(exc)
+                    terminal = current.status.model_copy(deep=True)
         else:
             with store["lock"]:
                 current = store["jobs"].get(job_id)
@@ -495,6 +525,9 @@ def create_monte_carlo_job(
                         current.status.result = result
                         current.status.completed = current.status.total
                         current.status.alignment_notice = notice
+                    terminal = current.status.model_copy(deep=True)
+        if terminal is not None:
+            _persist_job(ctx, "montecarlo", terminal)
 
     threading.Thread(target=_run, daemon=True).start()
     return snapshot
@@ -506,9 +539,12 @@ def get_monte_carlo_job(job_id: str, request: Request) -> MonteCarloJobStatus:
     store = _job_store(request, "mc_jobs")
     with store["lock"]:
         entry = store["jobs"].get(job_id)
-        if entry is None:
-            raise HTTPException(status_code=404, detail="Monte Carlo job not found")
-        return entry.status.model_copy(deep=True)
+        if entry is not None:
+            return entry.status.model_copy(deep=True)
+    persisted = get_ctx(request).db.get_job(job_id, job_type="montecarlo")
+    if persisted is None:
+        raise HTTPException(status_code=404, detail="Monte Carlo job not found")
+    return MonteCarloJobStatus.model_validate(persisted)
 
 
 @router.post(
@@ -518,15 +554,23 @@ def get_monte_carlo_job(job_id: str, request: Request) -> MonteCarloJobStatus:
     "/backtest/monte-carlo/jobs/{job_id}/cancel", response_model=MonteCarloJobStatus
 )
 def cancel_monte_carlo_job(job_id: str, request: Request) -> MonteCarloJobStatus:
+    ctx = get_ctx(request)
     store = _job_store(request, "mc_jobs")
+    snapshot: MonteCarloJobStatus | None = None
     with store["lock"]:
         entry = store["jobs"].get(job_id)
-        if entry is None:
-            raise HTTPException(status_code=404, detail="Monte Carlo job not found")
-        entry.cancel_event.set()
-        if entry.status.status == "running":
-            entry.status.status = "cancelled"
-        return entry.status.model_copy(deep=True)
+        if entry is not None:
+            entry.cancel_event.set()
+            if entry.status.status == "running":
+                entry.status.status = "cancelled"
+            snapshot = entry.status.model_copy(deep=True)
+    if snapshot is not None:
+        _persist_job(ctx, "montecarlo", snapshot)
+        return snapshot
+    persisted = ctx.db.get_job(job_id, job_type="montecarlo")
+    if persisted is None:
+        raise HTTPException(status_code=404, detail="Monte Carlo job not found")
+    return MonteCarloJobStatus.model_validate(persisted)
 
 
 @router.post("/backtest/sweep", response_model=SweepApiResponse)
@@ -572,15 +616,27 @@ def create_sweep_job(payload: SweepApiRequest, request: Request) -> SweepJobStat
 
     store = _job_store(request)
     entry, snapshot = _register_job(store, job_id, job)
+    _persist_job(ctx, "sweep", job)
 
     def _run() -> None:
+        last_persisted_pct = [0]
+
         def _on_progress(completed: int, total_cells: int) -> None:
             with store["lock"]:
                 current = store["jobs"].get(job_id)
-                if current is not None:
-                    current.status.completed = completed
-                    current.status.total = total_cells
+                if current is None:
+                    return
+                current.status.completed = completed
+                current.status.total = total_cells
+                pct = (completed * 100 // total_cells) if total_cells > 0 else 100
+                snapshot = None
+                if completed >= total_cells or pct - last_persisted_pct[0] >= 10:
+                    last_persisted_pct[0] = pct
+                    snapshot = current.status.model_copy(deep=True)
+            if snapshot is not None:
+                _persist_job(ctx, "sweep", snapshot)
 
+        terminal: SweepJobStatus | None = None
         try:
             result = run_parameter_sweep(
                 base.tree,
@@ -595,12 +651,15 @@ def create_sweep_job(payload: SweepApiRequest, request: Request) -> SweepJobStat
                 current = store["jobs"].get(job_id)
                 if current is not None:
                     current.status.status = "cancelled"
+                    terminal = current.status.model_copy(deep=True)
         except Exception as exc:  # noqa: BLE001
             with store["lock"]:
                 current = store["jobs"].get(job_id)
-                if current is not None and current.status.status != "cancelled":
-                    current.status.status = "error"
-                    current.status.error = str(exc)
+                if current is not None:
+                    if current.status.status != "cancelled":
+                        current.status.status = "error"
+                        current.status.error = str(exc)
+                    terminal = current.status.model_copy(deep=True)
         else:
             with store["lock"]:
                 current = store["jobs"].get(job_id)
@@ -613,6 +672,9 @@ def create_sweep_job(payload: SweepApiRequest, request: Request) -> SweepJobStat
                         current.status.completed = current.status.total
                         if captured_notice:
                             current.status.alignment_notice = captured_notice[-1]
+                    terminal = current.status.model_copy(deep=True)
+        if terminal is not None:
+            _persist_job(ctx, "sweep", terminal)
 
     threading.Thread(target=_run, daemon=True).start()
     return snapshot
@@ -623,22 +685,33 @@ def get_sweep_job(job_id: str, request: Request) -> SweepJobStatus:
     store = _job_store(request)
     with store["lock"]:
         entry = store["jobs"].get(job_id)
-        if entry is None:
-            raise HTTPException(status_code=404, detail="Sweep job not found")
-        return entry.status.model_copy(deep=True)
+        if entry is not None:
+            return entry.status.model_copy(deep=True)
+    persisted = get_ctx(request).db.get_job(job_id, job_type="sweep")
+    if persisted is None:
+        raise HTTPException(status_code=404, detail="Sweep job not found")
+    return SweepJobStatus.model_validate(persisted)
 
 
 @router.post("/backtest/sweep/jobs/{job_id}/cancel", response_model=SweepJobStatus)
 def cancel_sweep_job(job_id: str, request: Request) -> SweepJobStatus:
+    ctx = get_ctx(request)
     store = _job_store(request)
+    snapshot: SweepJobStatus | None = None
     with store["lock"]:
         entry = store["jobs"].get(job_id)
-        if entry is None:
-            raise HTTPException(status_code=404, detail="Sweep job not found")
-        entry.cancel_event.set()
-        if entry.status.status == "running":
-            entry.status.status = "cancelled"
-        return entry.status.model_copy(deep=True)
+        if entry is not None:
+            entry.cancel_event.set()
+            if entry.status.status == "running":
+                entry.status.status = "cancelled"
+            snapshot = entry.status.model_copy(deep=True)
+    if snapshot is not None:
+        _persist_job(ctx, "sweep", snapshot)
+        return snapshot
+    persisted = ctx.db.get_job(job_id, job_type="sweep")
+    if persisted is None:
+        raise HTTPException(status_code=404, detail="Sweep job not found")
+    return SweepJobStatus.model_validate(persisted)
 
 
 @router.get("/runs", response_model=list[RunSummaryRecord])

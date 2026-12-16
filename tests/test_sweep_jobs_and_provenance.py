@@ -29,6 +29,7 @@ from backend.engine.sweep import (
     SweepRequest,
     run_parameter_sweep,
 )
+from backend.storage.db import Database
 
 
 class _SyntheticProvider(DataProvider):
@@ -572,3 +573,69 @@ def test_job_cancel_endpoints_and_unknown_ids(tmp_path: Path) -> None:
     sweep_cancel = client.post(f"/api/v1/backtest/sweep/jobs/{sweep_job_id}/cancel")
     assert sweep_cancel.status_code == 200
     assert sweep_cancel.json()["status"] in {"running", "cancelled", "done"}
+
+
+def test_persisted_sweep_job_survives_restart(tmp_path: Path) -> None:
+    client = _create_test_client(tmp_path)
+    payload = {
+        "tree": _tree_payload(),
+        "config": _config(),
+        "sweep": {
+            "axes": [
+                {
+                    "target": "ast",
+                    "path": "node:n0:conditions[0].right.window",
+                    "label": "SMA",
+                    "values": [20, 50],
+                }
+            ],
+            "metric": "sharpe_ratio",
+        },
+    }
+    created = client.post("/api/v1/backtest/sweep/jobs", json=payload)
+    assert created.status_code == 200
+    job_id = created.json()["job_id"]
+
+    deadline = time.monotonic() + 20.0
+    while True:
+        poll = client.get(f"/api/v1/backtest/sweep/jobs/{job_id}")
+        assert poll.status_code == 200
+        job = poll.json()
+        if job["status"] == "done":
+            break
+        assert job["status"] == "running", job
+        assert time.monotonic() < deadline, f"Sweep job timed out: {job}"
+        time.sleep(0.01)
+
+    restarted = _create_test_client(tmp_path)
+    persisted = restarted.get(f"/api/v1/backtest/sweep/jobs/{job_id}")
+    assert persisted.status_code == 200
+    body = persisted.json()
+    assert body["status"] == "done"
+    assert body["result"] is not None
+    assert body["result"]["best_point"] is not None
+
+
+def test_stale_running_job_recovered_on_db_init(tmp_path: Path) -> None:
+    db_path = tmp_path / "jobs.db"
+    runs_dir = tmp_path / "runs"
+    db = Database(db_path, runs_dir)
+    db.upsert_job(
+        job_id="stale-job",
+        job_type="sweep",
+        status="running",
+        completed=0,
+        total=4,
+        payload={
+            "job_id": "stale-job",
+            "status": "running",
+            "completed": 0,
+            "total": 4,
+        },
+    )
+
+    restarted_db = Database(db_path, runs_dir)
+    recovered = restarted_db.get_job("stale-job", job_type="sweep")
+    assert recovered is not None
+    assert recovered["status"] == "error"
+    assert "restarted" in recovered["error"].lower()
