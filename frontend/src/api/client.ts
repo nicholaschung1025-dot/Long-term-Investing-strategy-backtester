@@ -14,7 +14,9 @@ import type {
   StrategyNode,
   StrategyPreset,
   StrategyRecord,
+  SweepApiRequest,
   SweepAxisPayload,
+  SweepJobStatus,
   SweepMetric,
   SweepResult,
   ValidateStrategyResponse,
@@ -313,6 +315,19 @@ export const api = {
         config: cleanBacktestConfig(payload.config),
       }),
     ),
+
+  startSweepJob: (payload: SweepApiRequest) =>
+    request<SweepJobStatus>(
+      "/api/v1/backtest/sweep/jobs",
+      jsonInit("POST", {
+        ...payload,
+        tree: cleanStrategyNode(payload.tree),
+        config: cleanBacktestConfig(payload.config),
+      }),
+    ),
+
+  getSweepJob: (jobId: string) =>
+    request<SweepJobStatus>(`/api/v1/backtest/sweep/jobs/${encodeURIComponent(jobId)}`),
 
   listRuns: () => request<RunSummaryRecord[]>("/api/v1/runs"),
   getRun: (id: string) => request<RunDetailRecord>(`/api/v1/runs/${encodeURIComponent(id)}`),

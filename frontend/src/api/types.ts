@@ -257,6 +257,8 @@ export interface AlignmentNotice {
   constraining_start_symbols: string[];
   constraining_end_symbols: string[];
   macro_fallback_used: boolean;
+  data_fingerprint?: string | null;
+  symbol_provenance?: Record<string, string>;
   message: string;
 }
 
@@ -413,6 +415,8 @@ export interface RunSummaryPayload {
   alignment_notice?: AlignmentNotice;
   primary_metrics?: Partial<MetricsSummary>;
   strategy_names?: string[];
+  data_fingerprint?: string | null;
+  symbol_provenance?: Record<string, string>;
   [key: string]: unknown;
 }
 
@@ -491,4 +495,24 @@ export interface SweepResult {
   effective_end_date: string;
   metrics: Record<string, (number | null)[][]>;
   best_point: SweepBestPoint | null;
+}
+
+export interface SweepApiRequest {
+  tree: StrategyNode;
+  config: BacktestConfig;
+  sweep: {
+    axes: SweepAxisPayload[];
+    metric: SweepMetric;
+  };
+  offline_only?: boolean;
+}
+
+export interface SweepJobStatus {
+  job_id: string;
+  status: "running" | "done" | "error";
+  completed: number;
+  total: number;
+  alignment_notice?: AlignmentNotice | null;
+  result?: SweepResult | null;
+  error?: string | null;
 }
