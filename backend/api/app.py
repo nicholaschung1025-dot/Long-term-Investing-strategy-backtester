@@ -119,12 +119,15 @@ def create_app(
             client_host = request.client.host if request.client else "unknown"
             allowed, retry_after = limiter.allow(client_host)
             if not allowed:
-                return JSONResponse(
+                response = JSONResponse(
                     status_code=429,
                     content={"detail": "Rate limit exceeded"},
                     headers={"Retry-After": str(retry_after)},
                 )
-        response = await call_next(request)
+            else:
+                response = await call_next(request)
+        else:
+            response = await call_next(request)
         for header, value in _SECURITY_HEADERS.items():
             response.headers[header] = value
         return response
