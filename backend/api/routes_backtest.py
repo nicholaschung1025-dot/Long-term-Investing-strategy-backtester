@@ -331,6 +331,8 @@ def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunRe
                 "alignment_notice": notice.model_dump(),
                 "primary_metrics": primary_metrics,
                 "strategy_names": [s.name for s in strategy_results],
+                "data_fingerprint": notice.data_fingerprint,
+                "symbol_provenance": notice.symbol_provenance,
             },
             full_result_dict=response.model_dump(),
             strategy_id=strategies_spec[0].strategy_id if len(strategies_spec) == 1 else None,

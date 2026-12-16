@@ -57,6 +57,24 @@ Returned by `POST /api/v1/backtest/run` (also stored as `result` in run snapshot
 | `strategies` | `list[SingleStrategyResult]` | One entry per strategy |
 | `benchmarks` | `list[SingleStrategyResult]` | One entry per benchmark |
 
+### `AlignmentNotice`
+
+| Field | Type | Notes |
+|---|---|---|
+| `requested_start_date` | `string` | Requested start date |
+| `requested_end_date` | `string` | Requested end date |
+| `effective_start_date` | `string` | Actual aligned start date |
+| `effective_end_date` | `string` | Actual aligned end date |
+| `warmup_days_applied` | `int` | Warmup bars retained before start |
+| `trimmed_start` | `bool` | Whether start date moved forward |
+| `trimmed_end` | `bool` | Whether end date moved backward |
+| `constraining_start_symbols` | `list[string]` | Symbols limiting the start date |
+| `constraining_end_symbols` | `list[string]` | Symbols limiting the end date |
+| `macro_fallback_used` | `bool` | Whether bundled macro fallback was used |
+| `message` | `string` | Human-readable alignment summary |
+| `data_fingerprint` | `string \| null` | Deterministic 16-hex SHA-256 digest of aligned dates, symbol price/close/adj-close/dividend series, and macro series |
+| `symbol_provenance` | `map[string, string]` | Per-symbol summary formatted as `YYYY-MM-DD..YYYY-MM-DD (Nd) #8hex` |
+
 ### `RunDetailRecord`
 
 Returned by `GET /api/v1/runs/{run_id}`; `GET /api/v1/runs` returns `list[RunSummaryRecord]` (without `request`/`result`).
@@ -68,9 +86,28 @@ Returned by `GET /api/v1/runs/{run_id}`; `GET /api/v1/runs` returns `list[RunSum
 | `strategy_id` | `string \| null` |
 | `title` | `string` |
 | `request` | `object` (serialized `BacktestRunRequest`) |
-| `summary` | `object` (contains `alignment_notice`, `primary_metrics`, `strategy_names`) |
+| `summary` | `object` (contains `alignment_notice`, `primary_metrics`, `strategy_names`, `data_fingerprint`, `symbol_provenance`) |
 | `result` | `object` (serialized `BacktestRunResponse`) |
 | `created_at` | `string` (UTC ISO timestamp) |
+
+Saved run `summary.data_fingerprint` mirrors `AlignmentNotice.data_fingerprint`; `summary.symbol_provenance` mirrors `AlignmentNotice.symbol_provenance`. Both are also present inside `summary.alignment_notice`.
+
+### `SweepJobStatus`
+
+Returned by `POST /api/v1/backtest/sweep/jobs` and `GET /api/v1/backtest/sweep/jobs/{job_id}`.
+
+| Field | Type | Notes |
+|---|---|---|
+| `job_id` | `string` | Background sweep job identifier |
+| `status` | `"running" \| "done" \| "error"` | Current job state |
+| `completed` | `int` | Completed sweep grid cells |
+| `total` | `int` | Total sweep grid cells |
+| `alignment_notice` | `AlignmentNotice \| null` | Alignment metadata including `data_fingerprint` and `symbol_provenance` |
+| `result` | `SweepResult \| null` | Present when `status="done"` |
+| `error` | `string \| null` | Present when `status="error"` |
+
+- `POST /api/v1/backtest/sweep/jobs` accepts a `SweepApiRequest`, runs preflight alignment, starts a background sweep job, and returns the initial `SweepJobStatus` (`status="running"`).
+- `GET /api/v1/backtest/sweep/jobs/{job_id}` polls the job and returns its latest `SweepJobStatus`; `404` when the job is unknown or evicted.
 
 ### `SingleStrategyResult`
 
