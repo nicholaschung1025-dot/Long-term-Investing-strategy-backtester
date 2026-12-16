@@ -15,7 +15,6 @@ export const MonteCarloChart: React.FC<MonteCarloChartProps> = ({
   theme,
   inflationAdjusted,
 }) => {
-  const reducedMotion = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   const fanOption = useMemo<echarts.EChartsCoreOption>(() => {
     const tokens = getChartTokens(theme);
     const bands = inflationAdjusted ? result.percentiles_real : result.percentiles_nominal;
@@ -27,10 +26,7 @@ export const MonteCarloChart: React.FC<MonteCarloChartProps> = ({
     const p50 = bands.p50 ?? [];
 
     return {
-      animation: !reducedMotion,
-      animationDuration: 420,
-      animationDurationUpdate: 320,
-      animationEasingUpdate: "cubicOut",
+      animationDuration: 350,
       backgroundColor: "transparent",
       tooltip: {
         trigger: "axis",
@@ -115,7 +111,6 @@ export const MonteCarloChart: React.FC<MonteCarloChartProps> = ({
           type: "line",
           symbol: "none",
           lineStyle: { width: 2.5, color: tokens.seriesPrimary },
-          emphasis: { focus: "series" },
           data: p50,
         },
         {
@@ -123,12 +118,11 @@ export const MonteCarloChart: React.FC<MonteCarloChartProps> = ({
           type: "line",
           symbol: "none",
           lineStyle: { width: 1.3, type: "dashed", color: tokens.negative },
-          emphasis: { focus: "series" },
           data: p10,
         },
       ],
     };
-  }, [result, theme, inflationAdjusted, reducedMotion]);
+  }, [result, theme, inflationAdjusted]);
 
   const histOption = useMemo<echarts.EChartsCoreOption>(() => {
     const tokens = getChartTokens(theme);
@@ -137,10 +131,7 @@ export const MonteCarloChart: React.FC<MonteCarloChartProps> = ({
     const counts = bins.map((b) => b.count);
 
     return {
-      animation: !reducedMotion,
-      animationDuration: 420,
-      animationDurationUpdate: 320,
-      animationEasingUpdate: "cubicOut",
+      animationDuration: 300,
       backgroundColor: "transparent",
       tooltip: {
         trigger: "axis",
@@ -179,7 +170,7 @@ export const MonteCarloChart: React.FC<MonteCarloChartProps> = ({
         },
       ],
     };
-  }, [result, theme, reducedMotion]);
+  }, [result, theme]);
 
   return (
     <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.5fr) minmax(260px, 1fr)", gap: 14 }}>
