@@ -41,7 +41,7 @@ export default defineConfig({
           if (/[\\/]node_modules[\\/]echarts[\\/]lib[\\/]component[\\/](aria|calendar|dataset|geo|graphic|parallel|polar|radar|singleAxis|timeline|title|transform)[\\/]/.test(id)) {
             return "echarts-full";
           }
-          if (/[\\/]node_modules[\\/]echarts[\\/]lib[\\/]coord[\\/](calendar|geo|parallel|polar|radar)[\\/]/.test(id)) {
+          if (/[\\/]node_modules[\\/]echarts[\\/]lib[\\/]coord[\\/](calendar|parallel|polar|radar)[\\/]/.test(id)) {
             return "echarts-full";
           }
           if (/[\\/]node_modules[\\/]echarts[\\/]lib[\\/]renderer[\\/]svg[\\/]/.test(id)) {

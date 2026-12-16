@@ -6,6 +6,7 @@ import type {
   ComparisonSetRecord,
   HealthResponse,
   MonteCarloConfigPayload,
+  MonteCarloJobStatus,
   MonteCarloResult,
   RefreshResponse,
   RunDetailRecord,
@@ -19,6 +20,7 @@ import type {
   SweepJobStatus,
   SweepMetric,
   SweepResult,
+  MonteCarloApiRequest,
   ValidateStrategyResponse,
 } from "./types";
 
@@ -328,6 +330,27 @@ export const api = {
 
   getSweepJob: (jobId: string) =>
     request<SweepJobStatus>(`/api/v1/backtest/sweep/jobs/${encodeURIComponent(jobId)}`),
+
+  cancelSweepJob: (jobId: string) =>
+    request<SweepJobStatus>(`/api/v1/backtest/sweep/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" }),
+
+  startMonteCarloJob: (payload: MonteCarloApiRequest) =>
+    request<MonteCarloJobStatus>(
+      "/api/v1/backtest/montecarlo/jobs",
+      jsonInit("POST", {
+        ...payload,
+        tree: cleanStrategyNode(payload.tree),
+        config: cleanBacktestConfig(payload.config),
+      }),
+    ),
+
+  getMonteCarloJob: (jobId: string) =>
+    request<MonteCarloJobStatus>(`/api/v1/backtest/montecarlo/jobs/${encodeURIComponent(jobId)}`),
+
+  cancelMonteCarloJob: (jobId: string) =>
+    request<MonteCarloJobStatus>(`/api/v1/backtest/montecarlo/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: "POST",
+    }),
 
   listRuns: () => request<RunSummaryRecord[]>("/api/v1/runs"),
   getRun: (id: string) => request<RunDetailRecord>(`/api/v1/runs/${encodeURIComponent(id)}`),

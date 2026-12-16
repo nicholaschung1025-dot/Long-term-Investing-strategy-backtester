@@ -8,6 +8,7 @@ interface MultiStepLoaderProps {
   steps: string[];
   stepIntervalMs?: number;
   progress?: { completed: number; total: number } | null;
+  onCancel?: () => void;
 }
 
 export const MultiStepLoader: React.FC<MultiStepLoaderProps> = ({
@@ -16,6 +17,7 @@ export const MultiStepLoader: React.FC<MultiStepLoaderProps> = ({
   steps,
   stepIntervalMs,
   progress,
+  onCancel,
 }) => {
   const [currentIdx, setCurrentIdx] = useState(0);
 
@@ -55,7 +57,22 @@ export const MultiStepLoader: React.FC<MultiStepLoaderProps> = ({
           style={{ overflow: "hidden" }}
         >
           <div style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
-            {title && <div className="section-kicker">{title}</div>}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                minHeight: 22,
+              }}
+            >
+              {title && <div className="section-kicker">{title}</div>}
+              {onCancel && (
+                <button type="button" className="btn btn-sm" onClick={onCancel} style={{ marginLeft: "auto" }}>
+                  Cancel
+                </button>
+              )}
+            </div>
             {progressActive && (
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                 <div

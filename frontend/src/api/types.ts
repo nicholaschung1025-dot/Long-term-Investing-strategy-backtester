@@ -507,12 +507,29 @@ export interface SweepApiRequest {
   offline_only?: boolean;
 }
 
+export interface MonteCarloApiRequest {
+  tree: StrategyNode;
+  config: BacktestConfig;
+  monte_carlo?: MonteCarloConfigPayload;
+  offline_only?: boolean;
+}
+
 export interface SweepJobStatus {
   job_id: string;
-  status: "running" | "done" | "error";
+  status: "running" | "done" | "error" | "cancelled";
   completed: number;
   total: number;
   alignment_notice?: AlignmentNotice | null;
   result?: SweepResult | null;
+  error?: string | null;
+}
+
+export interface MonteCarloJobStatus {
+  job_id: string;
+  status: "running" | "done" | "error" | "cancelled";
+  completed: number;
+  total: number;
+  alignment_notice?: AlignmentNotice | null;
+  result?: MonteCarloResult | null;
   error?: string | null;
 }
