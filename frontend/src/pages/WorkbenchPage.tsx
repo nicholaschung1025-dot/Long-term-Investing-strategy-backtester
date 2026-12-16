@@ -13,6 +13,7 @@ import { ConfigPanel } from "../components/ConfigPanel";
 import { KpiRibbon } from "../components/KpiRibbon";
 import { LedgerTable } from "../components/LedgerTable";
 import { RollingCrisisView } from "../components/RollingCrisisView";
+import { RiskFxPanel } from "../components/RiskFxPanel";
 import { StatefulButton } from "../components/StatefulButton";
 import { StrategyTreeEditor } from "../components/StrategyTreeEditor";
 import { AllocationChart } from "../components/charts/AllocationChart";
@@ -40,7 +41,7 @@ interface WorkbenchPageProps {
   snapshotFingerprint?: string | null;
 }
 
-type ResultSubTab = "equity" | "allocation" | "rolling" | "ledger";
+type ResultSubTab = "equity" | "allocation" | "rolling" | "risk" | "ledger";
 
 const QUICK_BENCHMARKS: { id: string; spec: BenchmarkSpec; label: string }[] = [
   { id: "SPY", spec: { kind: "ticker", value: "SPY", label: "SPY" }, label: "SPY" },
@@ -396,6 +397,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                     ["equity", "Equity & Drawdown"],
                     ["allocation", "Allocation"],
                     ["rolling", "Rolling, Monthly & Crises"],
+                    ["risk", "Risk (VaR) & FX"],
                     ["ledger", "Trade Ledger"],
                   ] as [ResultSubTab, string][]
                 ).map(([key, label]) => (
@@ -622,6 +624,10 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
 
             {subTab === "ledger" && (
               <LedgerTable ledger={primary.simulation.ledger} runId={runResult.run_id} fullRun={runResult} />
+            )}
+
+            {subTab === "risk" && (
+              <RiskFxPanel riskVar={primary.risk_var} fxExposure={primary.fx_exposure} />
             )}
 
             {/* Printable One-Page Tear Sheet */}

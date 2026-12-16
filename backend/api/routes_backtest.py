@@ -33,6 +33,12 @@ from backend.engine.montecarlo import (
     MonteCarloResult,
     run_monte_carlo,
 )
+from backend.engine.risk import (
+    FxExposureReport,
+    RiskVaRReport,
+    compute_fx_exposure_report,
+    compute_risk_var_report,
+)
 from backend.engine.simulator import MarketFrame, SimulationResult, run_simulation
 from backend.engine.sweep import (
     SweepCancelledError,
@@ -79,6 +85,8 @@ class SingleStrategyResult(BaseModel):
     rolling_returns: dict[str, RollingWindowStats | Literal["insufficient_history"]]
     calendar_matrix: list[CalendarYearRow]
     crisis_breakdown: list[CrisisStats]
+    risk_var: RiskVaRReport | None = None
+    fx_exposure: FxExposureReport | None = None
 
 
 class BacktestRunResponse(BaseModel):
@@ -166,6 +174,9 @@ def _prepare_sweep(
             cache_mgr=ctx.cache_mgr,
             offline_only=offline,
             macro_series=sorted(all_macro),
+            fx_enabled=payload.config.fx_enabled,
+            base_currency=payload.config.base_currency,
+            symbol_currencies=payload.config.symbol_currencies,
         )
         captured_notice.append(notice)
         return frame
@@ -198,6 +209,9 @@ def _prepare_montecarlo(
             cache_mgr=ctx.cache_mgr,
             offline_only=offline,
             macro_series=val.macro_series,
+            fx_enabled=payload.config.fx_enabled,
+            base_currency=payload.config.base_currency,
+            symbol_currencies=payload.config.symbol_currencies,
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -264,6 +278,7 @@ def _build_single_result(
     market: MarketFrame,
     initial_capital: float,
     benchmark_twr: pd.Series | None,
+    fx_enabled: bool = False,
 ) -> SingleStrategyResult:
     metrics = compute_metrics(sim, market, initial_capital=initial_capital)
     dates_idx = pd.DatetimeIndex(sim.dates)
@@ -279,6 +294,8 @@ def _build_single_result(
         crisis_breakdown=compute_crisis_breakdown(
             twr_series, dates_idx, benchmark_twr_daily=benchmark_twr
         ),
+        risk_var=compute_risk_var_report(sim, market),
+        fx_exposure=compute_fx_exposure_report(sim, market) if fx_enabled else None,
     )
 
 
@@ -370,6 +387,9 @@ def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunRe
             cache_mgr=ctx.cache_mgr,
             offline_only=offline,
             macro_series=sorted(all_macro),
+            fx_enabled=shared_config.fx_enabled,
+            base_currency=shared_config.base_currency,
+            symbol_currencies=shared_config.symbol_currencies,
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -395,11 +415,19 @@ def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunRe
             market,
             cfg.initial_capital,
             primary_bench_twr,
+            fx_enabled=cfg.fx_enabled,
         )
         for name, tree, cfg in validated_strategies
     ]
     benchmark_results = [
-        _build_single_result(name, sim, market, cfg.initial_capital, None)
+        _build_single_result(
+            name,
+            sim,
+            market,
+            cfg.initial_capital,
+            None,
+            fx_enabled=shared_config.fx_enabled,
+        )
         for name, sim, cfg in bench_sims
     ]
 

@@ -30,6 +30,10 @@ CHECKED_SCHEMAS = (
     "ComparisonSetRecord",
     "BacktestRunResponse",
     "SingleStrategyResult",
+    "RiskVaRReport",
+    "VarMethodEstimate",
+    "FxExposureReport",
+    "CurrencyExposureEntry",
 )
 
 

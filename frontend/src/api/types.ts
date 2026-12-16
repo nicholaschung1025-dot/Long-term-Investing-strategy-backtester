@@ -1,6 +1,8 @@
 export type ThemeMode = "light" | "dark";
 export type MainTab = "workbench" | "compare" | "stress" | "library";
 
+export type CurrencyCode = "USD" | "HKD" | "TWD" | "JPY" | "EUR" | "GBP" | "CNY";
+
 /* ─────────────────────────── Strategy AST ─────────────────────────── */
 
 export type IndicatorKind =
@@ -143,6 +145,7 @@ export interface FrictionConfig {
   commission_flat: number;
   commission_bps: number;
   slippage_bps: number;
+  fx_spread_bps?: number;
 }
 
 export interface RebalanceConfig {
@@ -161,6 +164,9 @@ export interface BacktestConfig {
   cash_yield_mode: "zero" | "tbill";
   inflation_mode: "historical_cpi" | "fixed_rate" | "none";
   fixed_inflation_rate: number;
+  base_currency?: CurrencyCode;
+  symbol_currencies?: Record<string, string>;
+  fx_enabled?: boolean;
   dca: DCAConfig;
   withdrawal: WithdrawalConfig;
   dividend: DividendConfig;
@@ -394,6 +400,37 @@ export interface CrisisStats {
   excess_return: number | null;
 }
 
+export interface VarMethodEstimate {
+  var_95: number;
+  cvar_95: number;
+  var_99: number;
+  cvar_99: number;
+}
+
+export interface RiskVaRReport {
+  historical: VarMethodEstimate;
+  parametric_cov: VarMethodEstimate;
+  monte_carlo: VarMethodEstimate;
+  cov_vol_daily: number;
+  cov_vol_annual: number;
+  sample_size: number;
+}
+
+export interface CurrencyExposureEntry {
+  currency: string;
+  ending_weight: number;
+  average_weight: number;
+  fx_return_total: number;
+}
+
+export interface FxExposureReport {
+  base_currency: string;
+  exposures: CurrencyExposureEntry[];
+  total_return_base: number;
+  estimated_local_return: number;
+  estimated_fx_contribution: number;
+}
+
 export interface SingleStrategyResult {
   name: string;
   metrics: MetricsSummary;
@@ -401,6 +438,8 @@ export interface SingleStrategyResult {
   rolling_returns: Record<"1Y" | "3Y" | "5Y" | "10Y", RollingWindowStats | "insufficient_history">;
   calendar_matrix: CalendarYearRow[];
   crisis_breakdown: CrisisStats[];
+  risk_var?: RiskVaRReport | null;
+  fx_exposure?: FxExposureReport | null;
 }
 
 export interface BacktestRunResponse {

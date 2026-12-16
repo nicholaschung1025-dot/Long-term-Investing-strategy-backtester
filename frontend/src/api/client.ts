@@ -148,6 +148,9 @@ export function cleanBacktestConfig(cfg: BacktestConfig): BacktestConfig {
     cash_yield_mode: cfg.cash_yield_mode,
     inflation_mode: cfg.inflation_mode,
     fixed_inflation_rate: Number(cfg.fixed_inflation_rate),
+    base_currency: cfg.base_currency ?? "USD",
+    symbol_currencies: cfg.symbol_currencies ?? {},
+    fx_enabled: Boolean(cfg.fx_enabled ?? false),
     dca: {
       frequency: cfg.dca.frequency,
       base_amount: Number(cfg.dca.base_amount),
@@ -181,6 +184,7 @@ export function cleanBacktestConfig(cfg: BacktestConfig): BacktestConfig {
       commission_flat: Number(cfg.friction.commission_flat),
       commission_bps: Number(cfg.friction.commission_bps),
       slippage_bps: Number(cfg.friction.slippage_bps),
+      fx_spread_bps: Number(cfg.friction.fx_spread_bps ?? 0),
     },
     rebalance: {
       calendar: cfg.rebalance.calendar,
@@ -370,6 +374,9 @@ export function createDefaultConfig(): BacktestConfig {
     cash_yield_mode: "tbill",
     inflation_mode: "historical_cpi",
     fixed_inflation_rate: 0.025,
+    base_currency: "USD",
+    symbol_currencies: {},
+    fx_enabled: false,
     dca: {
       frequency: "none",
       base_amount: 1000,
@@ -400,6 +407,7 @@ export function createDefaultConfig(): BacktestConfig {
       commission_flat: 0,
       commission_bps: 0,
       slippage_bps: 5,
+      fx_spread_bps: 0,
     },
     rebalance: {
       calendar: "quarterly",

@@ -100,6 +100,8 @@ class SymbolFrame:
     close: pd.Series
     adj_close: pd.Series
     dividend: pd.Series
+    currency: str = "USD"
+    fx_rate: pd.Series | None = None
 
 
 @dataclass
@@ -111,6 +113,7 @@ class MarketFrame:
     tbill_rate: pd.Series
     macro_series: dict[str, pd.Series] = field(default_factory=dict)
     ohlcv_frames: dict[str, pd.DataFrame] = field(default_factory=dict)
+    base_currency: str = "USD"
 
 
 # ---------------------------------------------------------------------------
@@ -133,7 +136,11 @@ def _price_map(
 
 
 def _trade_terms(
-    config: BacktestConfig, raw_price: float, qty: float, is_buy: bool
+    config: BacktestConfig,
+    raw_price: float,
+    qty: float,
+    is_buy: bool,
+    extra_bps: float = 0.0,
 ) -> tuple[float, float, float, float]:
     """Return ``(exec_price, gross, commission, fee_slippage)`` for a trade."""
     friction = config.friction
@@ -142,6 +149,8 @@ def _trade_terms(
     gross = qty * raw_price
     commission = friction.commission_flat + gross * friction.commission_bps / 10_000.0
     fee = qty * raw_price * slip + commission
+    if extra_bps > 0.0:
+        fee += gross * extra_bps / 10_000.0
     return exec_price, gross, commission, fee
 
 
@@ -357,6 +366,18 @@ class _PortfolioState:
     total_fees_slippage: float = 0.0
     traded_notional: float = 0.0
     diagnostics: ExecutionDiagnostics = field(default_factory=ExecutionDiagnostics)
+    symbol_currencies: dict[str, str] = field(default_factory=dict)
+
+    def _fx_spread_bps(self, symbol: str) -> float:
+        if not self.config.fx_enabled:
+            return 0.0
+        spread = self.config.friction.fx_spread_bps
+        if spread <= 0.0 or symbol == CASH_SYMBOL:
+            return 0.0
+        currency = self.symbol_currencies.get(symbol)
+        if currency is None or currency == self.config.base_currency:
+            return 0.0
+        return spread
 
     # -- execution diagnostics --------------------------------------------
     def _record_blocked_entry(self, symbol: str, raw_price: float) -> None:
@@ -463,13 +484,16 @@ class _PortfolioState:
                 continue
             qty = current - target
             raw = prices[symbol]
+            extra_bps = self._fx_spread_bps(symbol)
             exec_price, gross, _commission, fee = _trade_terms(
-                config, raw, qty, is_buy=False
+                config, raw, qty, is_buy=False, extra_bps=extra_bps
             )
             proceeds = qty * exec_price - (
                 config.friction.commission_flat
                 + gross * config.friction.commission_bps / 10_000.0
             )
+            if extra_bps > 0.0:
+                proceeds -= gross * extra_bps / 10_000.0
             self.strategic_cash += proceeds
             self.shares[symbol] = target
             self._record(
@@ -494,17 +518,22 @@ class _PortfolioState:
                 continue
             raw = prices[symbol]
             qty = target - current
+            extra_bps = self._fx_spread_bps(symbol)
             exec_price, gross, _commission, fee = _trade_terms(
-                config, raw, qty, is_buy=True
+                config, raw, qty, is_buy=True, extra_bps=extra_bps
             )
             cost = qty * exec_price + (
                 config.friction.commission_flat
                 + gross * config.friction.commission_bps / 10_000.0
             )
+            if extra_bps > 0.0:
+                cost += gross * extra_bps / 10_000.0
             if cost > self.strategic_cash + 1e-9:
                 per_share = exec_price * (
                     1.0 + config.friction.commission_bps / 10_000.0
                 )
+                if extra_bps > 0.0:
+                    per_share += raw * extra_bps / 10_000.0
                 available = self.strategic_cash - config.friction.commission_flat
                 if per_share <= 0.0 or available <= 0.0:
                     if integer and per_share > 0.0:
@@ -518,12 +547,14 @@ class _PortfolioState:
                         self._record_blocked_entry(symbol, raw)
                     continue
                 exec_price, gross, _commission, fee = _trade_terms(
-                    config, raw, qty, is_buy=True
+                    config, raw, qty, is_buy=True, extra_bps=extra_bps
                 )
                 cost = qty * exec_price + (
                     config.friction.commission_flat
                     + gross * config.friction.commission_bps / 10_000.0
                 )
+                if extra_bps > 0.0:
+                    cost += gross * extra_bps / 10_000.0
             if qty <= 0.0 or cost > self.strategic_cash + 1e-6:
                 continue
             self.strategic_cash -= cost
@@ -616,8 +647,20 @@ class _PortfolioState:
                     self.unallocated_cash_pool += net
                     cash_impact = net
             else:
-                self.unallocated_cash_pool += net
-                cash_impact = net
+                cash_payout = net
+                fx_spread_bps = config.friction.fx_spread_bps
+                if (
+                    config.fx_enabled
+                    and config.dividend.mode == "cash_pool"
+                    and symbol != CASH_SYMBOL
+                    and frame.currency != config.base_currency
+                    and fx_spread_bps > 0.0
+                ):
+                    fee = net * fx_spread_bps / 10_000.0
+                    cash_payout = max(0.0, net - fee)
+                    self.total_fees_slippage += net - cash_payout
+                self.unallocated_cash_pool += cash_payout
+                cash_impact = cash_payout
 
             self._record(
                 date=date,
@@ -717,9 +760,12 @@ class _PortfolioState:
             if weight <= 0.0 or raw <= 0.0:
                 continue
             budget = deployable * weight
+            extra_bps = self._fx_spread_bps(symbol)
             slip = config.friction.slippage_bps / 10_000.0
             exec_price = raw * (1.0 + slip)
             per_share = exec_price + raw * config.friction.commission_bps / 10_000.0
+            if extra_bps > 0.0:
+                per_share += raw * extra_bps / 10_000.0
             available = budget - config.friction.commission_flat
             if per_share <= 0.0 or available <= 0.0:
                 if integer and per_share > 0.0 and budget > 0.0:
@@ -735,9 +781,11 @@ class _PortfolioState:
                 self.unallocated_cash_pool += budget
                 continue
             exec_price, gross, commission, fee = _trade_terms(
-                config, raw, qty, is_buy=True
+                config, raw, qty, is_buy=True, extra_bps=extra_bps
             )
             cost = qty * exec_price + commission
+            if extra_bps > 0.0:
+                cost += gross * extra_bps / 10_000.0
             if cost > budget + 1e-6:
                 qty = max(0.0, (budget - config.friction.commission_flat) / per_share)
                 if integer:
@@ -748,9 +796,11 @@ class _PortfolioState:
                     self.unallocated_cash_pool += budget
                     continue
                 exec_price, gross, commission, fee = _trade_terms(
-                    config, raw, qty, is_buy=True
+                    config, raw, qty, is_buy=True, extra_bps=extra_bps
                 )
                 cost = qty * exec_price + commission
+                if extra_bps > 0.0:
+                    cost += gross * extra_bps / 10_000.0
             self.shares[symbol] = self.shares.get(symbol, 0.0) + qty
             leftover = budget - cost
             if leftover > 0.0:
@@ -822,7 +872,10 @@ class _PortfolioState:
                     raw = prices[symbol]
                     held = self.shares[symbol]
                     share_needed = remaining * (market_val / total_equity)
+                    extra_bps = self._fx_spread_bps(symbol)
                     net_per_share = raw * (1.0 - slip) - raw * comm_bps
+                    if extra_bps > 0.0:
+                        net_per_share -= raw * extra_bps / 10_000.0
                     if net_per_share <= 0.0:
                         continue
                     qty = (share_needed + config.friction.commission_flat) / net_per_share
@@ -832,9 +885,12 @@ class _PortfolioState:
                     if qty <= 0.0:
                         continue
                     exec_price, gross, commission, fee = _trade_terms(
-                        config, raw, qty, is_buy=False
+                        config, raw, qty, is_buy=False, extra_bps=extra_bps
                     )
-                    proceeds = max(0.0, qty * exec_price - commission)
+                    proceeds = qty * exec_price - commission
+                    if extra_bps > 0.0:
+                        proceeds -= gross * extra_bps / 10_000.0
+                    proceeds = max(0.0, proceeds)
                     self.shares[symbol] = held - qty
                     if self.shares[symbol] <= 1e-12:
                         self.shares[symbol] = 0.0
@@ -918,7 +974,12 @@ def run_simulation(
         ohlcv_map=getattr(market, "ohlcv_frames", None),
     )
 
-    state = _PortfolioState(config=config)
+    state = _PortfolioState(
+        config=config,
+        symbol_currencies={
+            symbol: frame.currency for symbol, frame in market.symbols.items()
+        },
+    )
     state.total_contributed = config.initial_capital
     state.strategic_cash = config.initial_capital
 

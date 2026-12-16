@@ -4,6 +4,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+SUPPORTED_CURRENCIES = ("USD", "HKD", "TWD", "JPY", "EUR", "GBP", "CNY")
+CurrencyCode = Literal["USD", "HKD", "TWD", "JPY", "EUR", "GBP", "CNY"]
+
 
 class _Model(BaseModel):
     # 所有回測設定模型啟用 extra="forbid"，防止前端錯字或過時欄位默默被忽略
@@ -75,6 +78,7 @@ class FrictionConfig(_Model):
     commission_flat: float = Field(default=0.0, ge=0.0)
     commission_bps: float = Field(default=0.0, ge=0.0)
     slippage_bps: float = Field(default=5.0, ge=0.0)
+    fx_spread_bps: float = Field(default=0.0, ge=0.0)
 
 
 class RebalanceConfig(_Model):
@@ -99,3 +103,20 @@ class BacktestConfig(_Model):
     dividend: DividendConfig = Field(default_factory=DividendConfig)
     friction: FrictionConfig = Field(default_factory=FrictionConfig)
     rebalance: RebalanceConfig = Field(default_factory=RebalanceConfig)
+    base_currency: CurrencyCode = "USD"
+    symbol_currencies: dict[str, str] = Field(default_factory=dict)
+    fx_enabled: bool = False
+
+    @field_validator("symbol_currencies")
+    @classmethod
+    def _normalize_symbol_currencies(cls, value: dict[str, str]) -> dict[str, str]:
+        normalized: dict[str, str] = {}
+        for raw_key, raw_value in value.items():
+            key = raw_key.strip().upper()
+            if not key:
+                continue
+            currency = raw_value.strip().upper()
+            if currency not in SUPPORTED_CURRENCIES:
+                raise ValueError(f"Unsupported currency for {key}: {raw_value}")
+            normalized[key] = currency
+        return normalized

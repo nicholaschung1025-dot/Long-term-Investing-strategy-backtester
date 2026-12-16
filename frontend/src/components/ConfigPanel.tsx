@@ -72,7 +72,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({ config, onChange }) =>
     <div>
       {/* 1. Capital & Macro */}
       <Section title="Capital & Macro" badge={`$${config.initial_capital.toLocaleString()}`} defaultOpen>
-        <FieldRow label="Initial Capital (USD)">
+        <FieldRow label={`Initial Capital (${config.fx_enabled ? (config.base_currency ?? "USD") : "USD"})`}>
           <input
             type="number"
             min={100}
@@ -82,6 +82,30 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({ config, onChange }) =>
             onChange={(e) => onChange({ ...config, initial_capital: Math.max(1, Number(e.target.value) || 100000) })}
           />
         </FieldRow>
+        <FieldRow label="Multi-Currency FX">
+          <input
+            type="checkbox"
+            checked={Boolean(config.fx_enabled)}
+            onChange={(e) => onChange({ ...config, fx_enabled: e.target.checked })}
+          />
+        </FieldRow>
+        {Boolean(config.fx_enabled) && (
+          <FieldRow label="Base Currency">
+            <select
+              className="select"
+              value={config.base_currency ?? "USD"}
+              onChange={(e) => onChange({ ...config, base_currency: e.target.value as BacktestConfig["base_currency"] })}
+            >
+              <option value="USD">USD</option>
+              <option value="HKD">HKD</option>
+              <option value="TWD">TWD</option>
+              <option value="JPY">JPY</option>
+              <option value="EUR">EUR</option>
+              <option value="GBP">GBP</option>
+              <option value="CNY">CNY</option>
+            </select>
+          </FieldRow>
+        )}
         <FieldRow label="Execution Timing">
           <select
             className="select"
@@ -489,6 +513,20 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({ config, onChange }) =>
             }
           />
         </FieldRow>
+        {Boolean(config.fx_enabled) && (
+          <FieldRow label="FX Spread (bps)">
+            <input
+              type="number"
+              step="1"
+              min={0}
+              className="input mono-num"
+              value={friction.fx_spread_bps ?? 0}
+              onChange={(e) =>
+                onChange({ ...config, friction: { ...friction, fx_spread_bps: Math.max(0, Number(e.target.value) || 0) } })
+              }
+            />
+          </FieldRow>
+        )}
         <FieldRow label="Slippage (bps)">
           <input
             type="number"

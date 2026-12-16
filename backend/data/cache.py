@@ -33,6 +33,47 @@ _MACRO_SPEC: dict[str, tuple[str, bool, int]] = {
     "UNRATE": ("UNRATE", False, 1),
 }
 
+YAHOO_FX_PAIRS: dict[str, tuple[str, bool, float]] = {
+    "HKD": ("USDHKD=X", True, 7.80),
+    "TWD": ("USDTWD=X", True, 31.50),
+    "JPY": ("USDJPY=X", True, 150.0),
+    "CNY": ("USDCNY=X", True, 7.20),
+    "EUR": ("EURUSD=X", False, 1.08),
+    "GBP": ("GBPUSD=X", False, 1.27),
+}
+
+
+def infer_symbol_currency(
+    symbol: str,
+    overrides: dict[str, str] | None = None,
+    base_currency: str = "USD",
+) -> str:
+    if symbol.strip().upper() == CASH_SYMBOL:
+        return base_currency.strip().upper()
+
+    normalized = symbol.strip().upper()
+    if overrides:
+        for raw_key, raw_value in overrides.items():
+            key = raw_key.strip().upper()
+            if key and key == normalized:
+                value = raw_value.strip().upper()
+                if value:
+                    return value
+
+    if normalized.endswith(".HK"):
+        return "HKD"
+    if normalized.endswith(".TW") or normalized.endswith(".TWO"):
+        return "TWD"
+    if normalized.endswith(".T"):
+        return "JPY"
+    if normalized.endswith(".L"):
+        return "GBP"
+    if normalized.endswith((".DE", ".PA", ".AS", ".MI")):
+        return "EUR"
+    if normalized.endswith((".SS", ".SZ")):
+        return "CNY"
+    return "USD"
+
 
 class AlignmentNotice(BaseModel):
     requested_start_date: str
@@ -74,6 +115,8 @@ def compute_market_provenance(market: MarketFrame) -> tuple[str, dict[str, str]]
     dates = pd.DatetimeIndex(market.dates)
     date_strs = [ts.strftime("%Y-%m-%d") for ts in dates]
     overall = hashlib.sha256()
+    if market.base_currency != "USD":
+        overall.update(f"base_currency:{market.base_currency}\n".encode("ascii"))
     for date_str in date_strs:
         overall.update(f"date:{date_str}\n".encode("ascii"))
 
@@ -93,6 +136,8 @@ def compute_market_provenance(market: MarketFrame) -> tuple[str, dict[str, str]]
             ("dividend", frame.dividend),
         ):
             _update_series_hash(sym_hasher, label, series, dates)
+        if frame.fx_rate is not None:
+            _update_series_hash(sym_hasher, "fx_rate", frame.fx_rate, dates)
 
         sym_digest = sym_hasher.hexdigest()
         overall.update(b"symbol:")
@@ -100,6 +145,8 @@ def compute_market_provenance(market: MarketFrame) -> tuple[str, dict[str, str]]
         overall.update(b"\n")
         overall.update(sym_digest.encode("ascii"))
         overall.update(b"\n")
+        if frame.fx_rate is not None:
+            _update_series_hash(overall, "fx_rate", frame.fx_rate, dates)
 
         if not date_strs:
             symbol_provenance[sym] = ""
@@ -352,8 +399,12 @@ def align_market_frame(
     cache_mgr: ParquetCacheManager,
     offline_only: bool = False,
     macro_series: list[str] | None = None,
+    base_currency: str = "USD",
+    symbol_currencies: dict[str, str] | None = None,
+    fx_enabled: bool = False,
 ) -> tuple[MarketFrame, AlignmentNotice]:
     # 依所有策略標的之交集交易日對齊資料，保留有效起日之前 warmup_days 根 K 線以計算均線/波動率
+    base_currency = base_currency.strip().upper() if fx_enabled else "USD"
     req_start_ts = pd.Timestamp(start_date)
     req_end_ts = pd.Timestamp(end_date)
     equity_symbols = sorted({s.strip().upper() for s in symbols if s.strip().upper() != CASH_SYMBOL})
@@ -411,15 +462,128 @@ def align_market_frame(
             if df.index[-1] <= aligned_dates[-1]:
                 constraining_end.append(sym)
 
+    effective_base_currency = base_currency if fx_enabled else "USD"
+    symbol_ccy = {
+        sym: (
+            infer_symbol_currency(
+                sym, symbol_currencies, base_currency=effective_base_currency
+            )
+            if fx_enabled
+            else "USD"
+        )
+        for sym in frames
+    }
+    needed_currencies = {
+        ccy for ccy in symbol_ccy.values() if ccy != effective_base_currency
+    }
+    fx_usd_per_ccy: dict[str, pd.Series] = {}
+    fx_fallback = False
+    fetch_start = aligned_dates[0].strftime("%Y-%m-%d")
+    if fx_enabled and needed_currencies:
+        currencies_to_resolve = set(needed_currencies)
+        if effective_base_currency != "USD":
+            currencies_to_resolve.add(effective_base_currency)
+        for ccy in sorted(currencies_to_resolve):
+            if ccy == "USD":
+                fx_usd_per_ccy["USD"] = pd.Series(
+                    1.0, index=aligned_dates, dtype=float
+                )
+                continue
+            if ccy not in YAHOO_FX_PAIRS:
+                raise ValueError(f"Unsupported currency: {ccy}")
+            pair_ticker, invert_to_usd, offline_fallback = YAHOO_FX_PAIRS[ccy]
+            fx_df: pd.DataFrame | None
+            try:
+                try:
+                    fx_df = cache_mgr.get_equity(
+                        pair_ticker,
+                        start_date=fetch_start,
+                        end_date=end_date,
+                        offline_only=offline_only,
+                    )
+                except TypeError as exc:
+                    if "start_date" not in str(exc):
+                        raise
+                    fx_df = cache_mgr.get_equity(
+                        pair_ticker,
+                        end_date=end_date,
+                        offline_only=offline_only,
+                    )
+            except FileNotFoundError:
+                if not offline_only:
+                    raise
+                fx_df = None
+
+            if fx_df is None or fx_df.empty:
+                fx_fallback = True
+                quote = offline_fallback
+                usd_per_local = 1.0 / quote if invert_to_usd else quote
+                aligned_fx = pd.Series(
+                    usd_per_local, index=aligned_dates, dtype=float
+                )
+            else:
+                price_col = "Close" if "Close" in fx_df.columns else "Adj Close"
+                raw_fx = pd.to_numeric(
+                    fx_df[price_col], errors="coerce"
+                ).astype(float)
+                if raw_fx.dropna().empty:
+                    fx_fallback = True
+                    quote = offline_fallback
+                    usd_per_local = 1.0 / quote if invert_to_usd else quote
+                    aligned_fx = pd.Series(
+                        usd_per_local, index=aligned_dates, dtype=float
+                    )
+                else:
+                    raw_fx = raw_fx[
+                        ~raw_fx.index.duplicated(keep="last")
+                    ].sort_index()
+                    raw_fx = raw_fx.where(raw_fx > 0.0).ffill().bfill()
+                    if raw_fx.dropna().empty:
+                        fx_fallback = True
+                        quote = offline_fallback
+                        usd_per_local = 1.0 / quote if invert_to_usd else quote
+                        aligned_fx = pd.Series(
+                            usd_per_local, index=aligned_dates, dtype=float
+                        )
+                    else:
+                        if invert_to_usd:
+                            raw_fx = 1.0 / raw_fx
+                        union_idx_fx = raw_fx.index.union(aligned_dates).sort_values()
+                        aligned_fx = (
+                            raw_fx.reindex(union_idx_fx)
+                            .ffill()
+                            .bfill()
+                            .reindex(aligned_dates)
+                            .astype(float)
+                        )
+            fx_usd_per_ccy[ccy] = aligned_fx
+
     symbol_frames: dict[str, SymbolFrame] = {}
     ohlcv_frames: dict[str, pd.DataFrame] = {}
     for sym, df in frames.items():
         sub = df.reindex(aligned_dates)
+        ccy = symbol_ccy[sym]
+        fx_series: pd.Series | None = None
+        if fx_enabled and ccy != effective_base_currency:
+            usd_per_local = fx_usd_per_ccy[ccy]
+            if effective_base_currency == "USD":
+                fx_series = usd_per_local
+            else:
+                fx_series = usd_per_local / fx_usd_per_ccy[effective_base_currency]
+        opens = sub["Open"]
+        closes = sub["Close"]
+        dividends = sub["Dividends"]
+        if fx_series is not None:
+            opens = opens * fx_series
+            closes = closes * fx_series
+            dividends = dividends * fx_series
         symbol_frames[sym] = SymbolFrame(
-            open=sub["Open"],
-            close=sub["Close"],
+            open=opens,
+            close=closes,
             adj_close=sub["Adj Close"],
-            dividend=sub["Dividends"],
+            dividend=dividends,
+            currency=ccy,
+            fx_rate=fx_series,
         )
         adjusted = compute_adjusted_ohlc(df).reindex(aligned_dates)
         ohlc = {}
@@ -496,6 +660,8 @@ def align_market_frame(
         )
     if macro_fallback:
         notice_parts.append("Macro series used bundled offline fallback snapshot.")
+    if fx_fallback:
+        notice_parts.append("FX rates used offline fallback constants for uncached pairs.")
 
     notice = AlignmentNotice(
         requested_start_date=start_date,
@@ -519,6 +685,7 @@ def align_market_frame(
         tbill_rate=tbill_aligned,
         macro_series=aligned_macro,
         ohlcv_frames=ohlcv_frames,
+        base_currency=effective_base_currency,
     )
     data_fingerprint, symbol_provenance = compute_market_provenance(frame)
     notice = notice.model_copy(
