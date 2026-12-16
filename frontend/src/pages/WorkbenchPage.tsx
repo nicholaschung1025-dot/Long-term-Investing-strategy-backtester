@@ -309,6 +309,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
           onUndo={handleUndo}
           onRedo={handleRedo}
           availableSymbols={availableSymbols}
+          baseCurrency={config.fx_enabled ? (config.base_currency ?? "USD") : "USD"}
         />
 
         <ConfigPanel config={config} onChange={onConfigChange} />

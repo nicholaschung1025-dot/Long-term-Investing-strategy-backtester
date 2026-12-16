@@ -44,6 +44,7 @@ interface StrategyTreeEditorProps {
   onUndo?: () => void;
   onRedo?: () => void;
   availableSymbols?: string[];
+  baseCurrency?: string;
 }
 
 function collectTreeAssetSymbols(node: StrategyNode): string[] {
@@ -265,10 +266,9 @@ const ASSET_SYMBOL_SUGGESTIONS: { symbol: string; label: string }[] = [
   { symbol: "TLT", label: "TLT — 20Y+ Treasury" },
   { symbol: "GLD", label: "GLD — Gold" },
   { symbol: "SH", label: "SH — -1x S&P 500 Inverse" },
-  { symbol: "CASH", label: "CASH — Base Cash" },
-  { symbol: "CASH_HKD", label: "CASH_HKD — HKD Cash" },
-  { symbol: "CASH_JPY", label: "CASH_JPY — JPY Cash" },
 ];
+
+const FOREIGN_CASH_ORDER = ["USD", "HKD", "JPY"] as const;
 
 const OperandEditor: React.FC<{
   operand: Operand;
@@ -1057,9 +1057,21 @@ export const StrategyTreeEditor: React.FC<StrategyTreeEditorProps> = ({
   onUndo,
   onRedo,
   availableSymbols = [],
+  baseCurrency = "USD",
 }) => {
   const strategySymbols = React.useMemo(() => collectTreeAssetSymbols(tree), [tree]);
   const warmupDays = React.useMemo(() => estimateTreeWarmupDays(tree), [tree]);
+  const assetSuggestions = React.useMemo(() => {
+    const baseCcy = (baseCurrency || "USD").trim().toUpperCase() || "USD";
+    const foreignCash = FOREIGN_CASH_ORDER.filter((ccy) => ccy !== baseCcy)
+      .slice(0, 2)
+      .map((ccy) => ({ symbol: `CASH_${ccy}`, label: `CASH_${ccy} — ${ccy} Cash` }));
+    return [
+      ...ASSET_SYMBOL_SUGGESTIONS,
+      { symbol: "CASH", label: `CASH — Base Cash (${baseCcy})` },
+      ...foreignCash,
+    ];
+  }, [baseCurrency]);
   const [mode, setMode] = useState<"visual" | "json">("visual");
   const [jsonText, setJsonText] = useState<string>(() => JSON.stringify(tree, null, 2));
   const [jsonErr, setJsonErr] = useState<string | null>(null);
@@ -1113,7 +1125,7 @@ export const StrategyTreeEditor: React.FC<StrategyTreeEditorProps> = ({
   return (
     <div style={{ padding: "12px 14px", borderBottom: "1px solid var(--hairline)" }}>
       <datalist id="folio-asset-symbol-options">
-        {ASSET_SYMBOL_SUGGESTIONS.map((o) => (
+        {assetSuggestions.map((o) => (
           <option key={o.symbol} value={o.symbol} label={o.label} />
         ))}
       </datalist>
