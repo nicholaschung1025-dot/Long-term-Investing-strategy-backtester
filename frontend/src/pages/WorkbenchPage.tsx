@@ -193,6 +193,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
             padding: "10px 14px",
             borderBottom: "1px solid var(--hairline)",
             display: "flex",
+            flexWrap: "wrap",
             alignItems: "center",
             gap: 8,
           }}
@@ -200,7 +201,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
           <input
             type="text"
             className="input serif-title"
-            style={{ flex: 1, fontSize: 15, fontWeight: 600 }}
+            style={{ flex: "1 1 140px", minWidth: 140, fontSize: 15, fontWeight: 600 }}
             value={strategyName}
             onChange={(e) => onStrategyNameChange(e.target.value)}
             aria-label="Strategy Name"

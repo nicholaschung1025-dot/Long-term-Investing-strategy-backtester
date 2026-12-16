@@ -172,10 +172,10 @@ export const MonthlyReturnHeatmap: React.FC<MonthlyReturnHeatmapProps> = ({
                     key={idx}
                     className={cellCls}
                     style={{ padding: "5px 4px", textAlign: "right", ...cellStyle(e.return_pct) }}
-                    title={`${MONTH_LABELS[idx]} ${year}: ${fmtPct(e.return_pct, 2, true)}`}
+                    title={`${MONTH_LABELS[idx]} ${year}: ${fmtPct(e.return_pct / 100, 2, true)}`}
                     onMouseEnter={() => setHovered({ year, month: idx + 1 })}
                   >
-                    {fmtPct(e.return_pct, 1, true)}
+                    {fmtPct(e.return_pct / 100, 1, true)}
                   </td>
                 ) : (
                   <td
@@ -197,9 +197,9 @@ export const MonthlyReturnHeatmap: React.FC<MonthlyReturnHeatmapProps> = ({
                   borderLeft: "1px solid var(--hairline)",
                   color: ytd >= 0 ? "var(--positive)" : "var(--negative)",
                 }}
-                title={`${year} YTD: ${fmtPct(ytd, 2, true)}`}
+                title={`${year} YTD: ${fmtPct(ytd / 100, 2, true)}`}
               >
-                {fmtPct(ytd, 1, true)}
+                {fmtPct(ytd / 100, 1, true)}
               </td>
             </tr>
           ))}
