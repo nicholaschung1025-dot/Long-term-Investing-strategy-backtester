@@ -1,5 +1,5 @@
 import React from "react";
-import { motion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
   Database,
@@ -13,6 +13,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import type { AlignmentNotice, MainTab, StrategyPreset, ThemeMode } from "../api/types";
+import { AmbientBackdrop } from "./AmbientBackdrop";
 
 interface AppShellProps {
   activeTab: MainTab;
@@ -63,7 +64,8 @@ export const AppShell: React.FC<AppShellProps> = ({
   children,
 }) => {
   return (
-    <div style={{ display: "flex", flexDirection: "column", minHeight: "100vh" }}>
+    <div style={{ display: "flex", flexDirection: "column", minHeight: "100vh", position: "relative", zIndex: 1 }}>
+      <AmbientBackdrop />
       <header
         className="frosted no-print"
         style={{
@@ -221,6 +223,22 @@ export const AppShell: React.FC<AppShellProps> = ({
             <span>{isRunning ? "Running..." : "Run Backtest"}</span>
           </button>
         </div>
+
+        <AnimatePresence>
+          {isRunning && (
+            <motion.div
+              key="run-progress"
+              className="run-progress-track"
+              role="progressbar"
+              aria-label="Running backtest"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0, transition: { duration: 0.15 } }}
+            >
+              <div className="run-progress-bar" />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </header>
 
       <main style={{ flex: 1, minHeight: 0 }}>{children}</main>
