@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { Printer, Save } from "lucide-react";
+import { Download, Printer, Save, Upload } from "lucide-react";
+import { api } from "../api/client";
 import type {
   BacktestConfig,
   BacktestRunResponse,
@@ -19,6 +20,7 @@ import { EquityDrawdownChart } from "../components/charts/EquityDrawdownChart";
 import { MonthlyReturnHeatmap } from "../components/charts/MonthlyReturnHeatmap";
 import { fmtCurrency, fmtNum, fmtPct, fmtVarianceUsd } from "../utils/format";
 import { findActiveInterval } from "../utils/intervals";
+import { parseStrategyJson, serializeStrategyJson } from "../utils/workspace";
 
 interface WorkbenchPageProps {
   strategyName: string;
@@ -66,6 +68,9 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   const [focusRange, setFocusRange] = useState<[string, string] | null>(null);
   const [pastTrees, setPastTrees] = useState<StrategyNode[]>([]);
   const [futureTrees, setFutureTrees] = useState<StrategyNode[]>([]);
+  const [jsonNotice, setJsonNotice] = useState<string | null>(null);
+  const [jsonError, setJsonError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const internalEditRef = useRef(false);
 
   useEffect(() => {
@@ -100,6 +105,42 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
     setFutureTrees((fut) => fut.slice(1));
     setPastTrees((prev) => [...prev, tree].slice(-40));
     onTreeChange(nextTree);
+  };
+
+  const jsonSlug =
+    strategyName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "strategy";
+
+  const handleExportJson = () => {
+    const blob = new Blob([serializeStrategyJson(strategyName, tree, config)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${jsonSlug}_strategy_v1.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const clearJsonStatus = () => {
+    setJsonNotice(null);
+    setJsonError(null);
+  };
+
+  const handleImportJsonFile = async (file: File) => {
+    clearJsonStatus();
+    try {
+      const text = await file.text();
+      const parsed = parseStrategyJson(text);
+      await api.validateStrategy(parsed.tree);
+      onStrategyNameChange(parsed.name);
+      onTreeChange(parsed.tree);
+      if (parsed.config) onConfigChange(parsed.config);
+      setJsonNotice(`Imported "${file.name}".`);
+    } catch (err) {
+      setJsonError(err instanceof Error ? err.message : "Import failed.");
+    } finally {
+      // reset so re-importing the same file fires onChange again
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
   };
 
   const primary = runResult?.strategies?.[0] ?? null;
@@ -171,7 +212,53 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
           >
             Save
           </StatefulButton>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={handleExportJson}
+            title="Export strategy tree and config as JSON"
+          >
+            <Download size={13} /> Export JSON
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => fileInputRef.current?.click()}
+            title="Import strategy from a JSON file"
+          >
+            <Upload size={13} /> Import JSON
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void handleImportJsonFile(file);
+            }}
+          />
         </div>
+
+        {(jsonNotice || jsonError) && (
+          <div
+            style={{
+              padding: "6px 14px",
+              borderBottom: "1px solid var(--hairline)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              fontSize: 12,
+              color: jsonError ? "var(--negative)" : "var(--positive)",
+            }}
+          >
+            <span>{jsonError ?? jsonNotice}</span>
+            <button type="button" className="btn btn-sm" onClick={clearJsonStatus} aria-label="Dismiss status">
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {/* Benchmarks toggles */}
         <div
