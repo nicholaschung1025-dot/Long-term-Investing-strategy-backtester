@@ -19,7 +19,10 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (/[\\/]node_modules[\\/]echarts-gl[\\/]/.test(id)) return "echarts-gl";
-          if (/[\\/]node_modules[\\/]echarts[\\/]/.test(id)) return "echarts";
+          if (/[\\/]node_modules[\\/]zrender[\\/]/.test(id)) return "echarts-core";
+          if (/[\\/]node_modules[\\/]echarts[\\/](core|charts|components|renderers)\.js/.test(id)) {
+            return "echarts-core";
+          }
           if (/[\\/]node_modules[\\/]framer-motion[\\/]/.test(id)) return "framer-motion";
           if (/[\\/]node_modules[\\/](react|react-dom)[\\/]/.test(id)) {
             return "react-vendor";

@@ -1,18 +1,58 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import * as echarts from "echarts";
+import * as echarts from "echarts/core";
+import { BarChart, HeatmapChart, LineChart, ScatterChart } from "echarts/charts";
+import {
+  AxisPointerComponent,
+  BrushComponent,
+  DataZoomComponent,
+  DataZoomInsideComponent,
+  DataZoomSliderComponent,
+  GridComponent,
+  LegendComponent,
+  MarkAreaComponent,
+  MarkPointComponent,
+  ToolboxComponent,
+  TooltipComponent,
+  VisualMapComponent,
+} from "echarts/components";
+import { CanvasRenderer } from "echarts/renderers";
 import { AnimatePresence, motion } from "framer-motion";
 import { ChevronDown } from "lucide-react";
 import type { ThemeMode } from "../../api/types";
 
+echarts.use([
+  LineChart,
+  BarChart,
+  HeatmapChart,
+  ScatterChart,
+  GridComponent,
+  TooltipComponent,
+  AxisPointerComponent,
+  LegendComponent,
+  DataZoomComponent,
+  DataZoomInsideComponent,
+  DataZoomSliderComponent,
+  MarkAreaComponent,
+  MarkPointComponent,
+  VisualMapComponent,
+  BrushComponent,
+  ToolboxComponent,
+  CanvasRenderer,
+]);
+
 let glLoaded = false;
+let glEcharts: typeof import("echarts") | null = null;
 let glLoadPromise: Promise<unknown> | null = null;
 
 function ensureEchartsGL(): Promise<unknown> {
   if (!glLoadPromise) {
-    glLoadPromise = import("echarts-gl").then((mod) => {
-      glLoaded = true;
-      return mod;
-    });
+    glLoadPromise = Promise.all([import("echarts"), import("echarts-gl")]).then(
+      ([full]) => {
+        glEcharts = full;
+        glLoaded = true;
+        return full;
+      },
+    );
   }
   return glLoadPromise;
 }
@@ -120,7 +160,11 @@ export const EChartBox: React.FC<EChartBoxProps> = ({
     const el = containerRef.current;
     if (!el) return;
     if (needsGL && !glReady) return;
-    const chart = echarts.init(el, undefined, { renderer: "canvas" });
+    const mod = needsGL ? glEcharts : echarts;
+    if (!mod) return;
+    // Full-echarts and core instance types are structurally the same runtime class;
+    // their .d.ts declarations differ only by a private field, so cast to core type.
+    const chart = mod.init(el, undefined, { renderer: "canvas" }) as unknown as echarts.ECharts;
     chartRef.current = chart;
     onInit?.(chart);
 
