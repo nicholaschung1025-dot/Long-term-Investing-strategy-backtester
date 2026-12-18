@@ -21,6 +21,7 @@ import { EquityDrawdownChart } from "../components/charts/EquityDrawdownChart";
 import { MonthlyReturnHeatmap } from "../components/charts/MonthlyReturnHeatmap";
 import { fmtCurrency, fmtNum, fmtPct, fmtVarianceUsd } from "../utils/format";
 import { findActiveInterval } from "../utils/intervals";
+import { MAX_BACKTEST_BENCHMARKS, toggleLimited } from "../utils/limits";
 import { parseStrategyJson, serializeStrategyJson } from "../utils/workspace";
 
 interface WorkbenchPageProps {
@@ -163,12 +164,14 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   }, [activeInterval]);
 
   const toggleBenchmark = (spec: BenchmarkSpec) => {
-    const exists = benchmarks.some((b) => b.kind === spec.kind && b.value === spec.value);
-    if (exists) {
-      onBenchmarksChange(benchmarks.filter((b) => !(b.kind === spec.kind && b.value === spec.value)));
-    } else {
-      onBenchmarksChange([...benchmarks, spec]);
-    }
+    onBenchmarksChange(
+      toggleLimited(
+        benchmarks,
+        spec,
+        MAX_BACKTEST_BENCHMARKS,
+        (b) => `${b.kind}:${b.value}`,
+      ),
+    );
   };
 
   const diagnostics = primary?.simulation.diagnostics ?? null;

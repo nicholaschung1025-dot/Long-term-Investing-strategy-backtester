@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BacktestConfig, StrategyNode } from "../../api/types";
-import { createDefaultConfig } from "../../api/client";
+import { cleanBacktestConfig, createDefaultConfig } from "../../api/client";
 import {
   WORKSPACE_STORAGE_KEY,
   loadWorkspaceState,
@@ -134,6 +134,16 @@ describe("workspace persistence (localStorage)", () => {
     expect(loaded?.config.initial_capital).toBe(sampleConfig.initial_capital);
     expect(loaded?.config.dca.drawdown_boost_tiers).toEqual([]);
     expect(loaded?.config.friction.slippage_bps).toBe(sampleConfig.friction.slippage_bps);
+  });
+});
+
+describe("request-ready default config", () => {
+  it("always produces concrete ISO start/end dates", () => {
+    const cfg = createDefaultConfig();
+    expect(cfg.end_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    const cleaned = cleanBacktestConfig({ ...cfg, start_date: null, end_date: null });
+    expect(cleaned.start_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(cleaned.end_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 });
 

@@ -21,7 +21,7 @@ import { LibraryDataPage } from "./pages/LibraryDataPage";
 import { StressTestPage } from "./pages/StressTestPage";
 import { WorkbenchPage } from "./pages/WorkbenchPage";
 import { unwrapRunDetail } from "./utils/runs";
-import { loadWorkspaceState, saveWorkspaceState } from "./utils/workspace";
+import { loadWorkspaceState, mergeConfigDefaults, saveWorkspaceState } from "./utils/workspace";
 
 const INITIAL_TREE: StrategyNode = ensureNodeIds({
   type: "weight",
@@ -282,6 +282,22 @@ export const App: React.FC = () => {
                 }
                 setStatusError(null);
                 setRunResult(unwrapped);
+                const request = loaded.request as {
+                  config?: unknown;
+                  strategies?: { tree?: StrategyNode }[];
+                };
+                if (request.config) {
+                  setConfig(mergeConfigDefaults(request.config));
+                }
+                if (
+                  loaded.run_type === "single" &&
+                  Array.isArray(request.strategies) &&
+                  request.strategies.length === 1 &&
+                  request.strategies[0]?.tree
+                ) {
+                  setTree(ensureNodeIds(request.strategies[0].tree));
+                  setSelectedPresetId("");
+                }
                 // Compare snapshot data provenance against the current cache.
                 const notice = unwrapped.alignment_notice;
                 setSnapshotFingerprint(notice.data_fingerprint ?? null);

@@ -245,8 +245,6 @@ def _operand_warmup(
         return 0
     if isinstance(operand, MacroOperand):
         return operand.window or 0
-    if operand.indicator == "price":
-        return 0
     if operand.indicator == "drawdown":
         warmth = operand.window or 0
     else:
@@ -258,6 +256,8 @@ def _operand_warmup(
         elif operand.indicator in ("cum_return", "volatility", "rsi"):
             warmth += 1
     if operand.timeframe == "weekly":
+        if warmth == 0 and operand.indicator not in ("drawdown", "vwap"):
+            return 5
         return warmth * 5
     return warmth
 

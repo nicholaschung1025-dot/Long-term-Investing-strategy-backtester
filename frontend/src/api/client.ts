@@ -144,9 +144,10 @@ export function cleanBacktestConfig(cfg: BacktestConfig): BacktestConfig {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : fallback;
   };
+  const today = new Date().toISOString().slice(0, 10);
   return {
-    start_date: cfg.start_date || null,
-    end_date: cfg.end_date || null,
+    start_date: cfg.start_date || "2007-01-01",
+    end_date: cfg.end_date || today,
     initial_capital: num(cfg.initial_capital, 100000),
     execution_timing: cfg.execution_timing ?? "next_open",
     share_granularity: cfg.share_granularity ?? "fractional",
@@ -377,7 +378,7 @@ export const api = {
 export function createDefaultConfig(): BacktestConfig {
   return {
     start_date: "2007-01-01",
-    end_date: null,
+    end_date: new Date().toISOString().slice(0, 10),
     initial_capital: 100000,
     execution_timing: "next_open",
     share_granularity: "fractional",

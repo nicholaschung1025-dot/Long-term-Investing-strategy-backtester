@@ -522,7 +522,8 @@ def align_market_frame(
             and parse_currency_cash_symbol(s) is None
         }
     )
-    if not equity_symbols and not currency_cash_symbols:
+    has_base_cash = any(s.strip().upper() == CASH_SYMBOL for s in symbols)
+    if not equity_symbols and not currency_cash_symbols and not has_base_cash:
         raise ValueError("At least one non-CASH symbol is required to align market dates")
 
     frames: dict[str, pd.DataFrame] = {

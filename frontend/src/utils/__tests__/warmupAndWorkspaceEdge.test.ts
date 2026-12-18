@@ -122,6 +122,8 @@ describe("estimateTreeWarmupDays - indicator operand defaults via IfElseNode", (
   const cases: { name: string; left: Operand; expected: number }[] = [
     { name: "price defaults to 0", left: ind("price"), expected: 0 },
     { name: "obv defaults to 0", left: ind("obv"), expected: 0 },
+    { name: "weekly price requires one completed week", left: ind("price", null, "weekly"), expected: 5 },
+    { name: "weekly obv requires one completed week", left: ind("obv", null, "weekly"), expected: 5 },
     { name: "bb_upper defaults to 20", left: ind("bb_upper"), expected: 20 },
     { name: "cci defaults to 20", left: ind("cci"), expected: 20 },
     { name: "atr defaults to 14", left: ind("atr"), expected: 14 },

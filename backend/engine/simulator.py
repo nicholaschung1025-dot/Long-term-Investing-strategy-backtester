@@ -174,9 +174,8 @@ def _one_way_turnover(
 def _signal_due(idx: int, frequency: str, dates: pd.DatetimeIndex) -> bool:
     if frequency == "daily":
         return True
-    if idx >= len(dates) - 1:
-        return True
-    current, following = dates[idx], dates[idx + 1]
+    current = dates[idx]
+    following = dates[idx + 1] if idx + 1 < len(dates) else current + pd.offsets.BDay(1)
     if frequency == "weekly":
         return tuple(current.isocalendar())[:2] != tuple(following.isocalendar())[:2]
     if frequency == "monthly":
@@ -187,9 +186,8 @@ def _signal_due(idx: int, frequency: str, dates: pd.DatetimeIndex) -> bool:
 def _calendar_due(idx: int, calendar: str, dates: pd.DatetimeIndex) -> bool:
     if calendar == "none":
         return False
-    if idx >= len(dates) - 1:
-        return True
-    current, following = dates[idx], dates[idx + 1]
+    current = dates[idx]
+    following = dates[idx + 1] if idx + 1 < len(dates) else current + pd.offsets.BDay(1)
     if calendar == "monthly":
         return (current.year, current.month) != (following.year, following.month)
     if calendar == "quarterly":
@@ -383,7 +381,10 @@ class _PortfolioState:
     def _record_blocked_entry(self, symbol: str, raw_price: float) -> None:
         self.diagnostics.blocked_entries += 1
         slip = self.config.friction.slippage_bps / 10_000.0
-        required_cap = raw_price * (1.0 + slip) + self.config.friction.commission_flat
+        extra_bps = self.config.friction.commission_bps + self._fx_spread_bps(symbol)
+        required_cap = raw_price * (
+            1.0 + slip + extra_bps / 10_000.0
+        ) + self.config.friction.commission_flat
         if math.isfinite(required_cap) and required_cap > 0.0:
             current = self.diagnostics.min_required_capital
             if current is None or required_cap < current:
@@ -511,6 +512,39 @@ class _PortfolioState:
             )
 
         # Then buy up to the desired quantities, respecting available cash.
+        # Scale all buys by one common factor if fees leave a shortfall, instead
+        # of starving later symbols in sorted order.
+        buy_scale: float | None = 1.0
+        buy_symbols = [
+            symbol
+            for symbol in symbols
+            if desired.get(symbol, 0.0) - self.shares.get(symbol, 0.0) > 1e-12
+        ]
+        if buy_symbols:
+            variable_cost = 0.0
+            for symbol in buy_symbols:
+                raw = prices[symbol]
+                qty = desired[symbol] - self.shares.get(symbol, 0.0)
+                extra_bps = self._fx_spread_bps(symbol)
+                exec_price = raw * (1.0 + config.friction.slippage_bps / 10_000.0)
+                variable_cost += qty * (
+                    exec_price
+                    + raw
+                    * (config.friction.commission_bps + extra_bps)
+                    / 10_000.0
+                )
+            fixed_cost = config.friction.commission_flat * len(buy_symbols)
+            if variable_cost > 0.0 and variable_cost + fixed_cost > self.strategic_cash + 1e-9:
+                if self.strategic_cash > fixed_cost + 1e-12:
+                    buy_scale = max(
+                        0.0,
+                        (self.strategic_cash - fixed_cost)
+                        / variable_cost
+                        * (1.0 - 1e-12),
+                    )
+                else:
+                    buy_scale = None
+
         for symbol in symbols:
             current = self.shares.get(symbol, 0.0)
             target = desired.get(symbol, 0.0)
@@ -519,6 +553,14 @@ class _PortfolioState:
             raw = prices[symbol]
             qty = target - current
             extra_bps = self._fx_spread_bps(symbol)
+            if buy_scale is not None and buy_scale < 1.0:
+                qty *= buy_scale
+                if integer:
+                    qty = math.floor(qty + 1e-9)
+                if qty <= 0.0:
+                    if integer:
+                        self._record_blocked_entry(symbol, raw)
+                    continue
             exec_price, gross, _commission, fee = _trade_terms(
                 config, raw, qty, is_buy=True, extra_bps=extra_bps
             )

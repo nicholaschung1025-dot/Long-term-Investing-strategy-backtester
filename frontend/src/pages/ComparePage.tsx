@@ -16,6 +16,7 @@ import type {
 } from "../api/types";
 import { EquityDrawdownChart } from "../components/charts/EquityDrawdownChart";
 import { fmtCurrency, fmtNum, fmtPct, fmtVarianceUsd } from "../utils/format";
+import { MAX_BACKTEST_STRATEGIES, toggleLimited } from "../utils/limits";
 
 interface ComparePageProps {
   presets: StrategyPreset[];
@@ -112,7 +113,11 @@ export const ComparePage: React.FC<ComparePageProps> = ({
 
   const applyComparisonSet = (cs: ComparisonSetRecord) => {
     const validIds = new Set(customSavedStrategies.map((s) => s.id));
-    setSelectedSavedIds(cs.strategy_ids.filter((id) => validIds.has(id)));
+    setIncludeCurrent(false);
+    setSelectedPresetIds([]);
+    setSelectedSavedIds(
+      cs.strategy_ids.filter((id) => validIds.has(id)).slice(0, MAX_BACKTEST_STRATEGIES),
+    );
     const savedBenchmarks = cs.benchmarks ?? [];
     setBenchSpy(
       savedBenchmarks.some((b) => b.kind === "ticker" && b.value.trim().toUpperCase() === "SPY"),
@@ -235,7 +240,13 @@ export const ComparePage: React.FC<ComparePageProps> = ({
           <button
             type="button"
             className={`btn btn-sm ${includeCurrent ? "btn-primary" : ""}`}
-            onClick={() => setIncludeCurrent((v) => !v)}
+            onClick={() =>
+              setIncludeCurrent((v) =>
+                v
+                  ? false
+                  : selectedPresetIds.length + selectedSavedIds.length < MAX_BACKTEST_STRATEGIES,
+              )
+            }
           >
             Workbench: {currentName}
           </button>
@@ -249,7 +260,14 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                 className={`btn btn-sm ${active ? "btn-primary" : ""}`}
                 onClick={() =>
                   setSelectedPresetIds((prev) =>
-                    prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id],
+                    toggleLimited(
+                      prev,
+                      p.id,
+                      MAX_BACKTEST_STRATEGIES -
+                        selectedSavedIds.length -
+                        (includeCurrent ? 1 : 0),
+                      (id) => id,
+                    ),
                   )
                 }
               >
@@ -267,7 +285,14 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                 className={`btn btn-sm ${active ? "btn-primary" : ""}`}
                 onClick={() =>
                   setSelectedSavedIds((prev) =>
-                    prev.includes(s.id) ? prev.filter((x) => x !== s.id) : [...prev, s.id],
+                    toggleLimited(
+                      prev,
+                      s.id,
+                      MAX_BACKTEST_STRATEGIES -
+                        selectedPresetIds.length -
+                        (includeCurrent ? 1 : 0),
+                      (id) => id,
+                    ),
                   )
                 }
               >
@@ -546,7 +571,10 @@ export const ComparePage: React.FC<ComparePageProps> = ({
               logScale={logScale}
               crises={primaryCrises}
               valueFormat={base100 ? "index" : "currency"}
-              currency={sharedConfig.base_currency ?? "USD"}
+              currency={
+                result.strategies[0]?.fx_exposure?.base_currency ??
+                (sharedConfig.fx_enabled ? (sharedConfig.base_currency ?? "USD") : "USD")
+              }
             />
           </div>
 

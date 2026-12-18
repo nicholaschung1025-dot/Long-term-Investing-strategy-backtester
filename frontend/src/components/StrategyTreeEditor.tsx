@@ -198,7 +198,9 @@ const INDICATOR_DEFAULT_WARMUP: Partial<Record<IndicatorKind, number>> = {
 export function estimateOperandWarmupDays(operand: Operand): number {
   if (operand.kind === "constant") return 0;
   if (operand.kind === "macro") return operand.window ?? 0;
-  if (operand.indicator === "price" || operand.indicator === "obv") return 0;
+  if (operand.indicator === "price" || operand.indicator === "obv") {
+    return operand.timeframe === "weekly" ? 5 : 0;
+  }
   const baseWarmup =
     operand.window ??
     (operand.indicator === "drawdown" ? 0 : INDICATOR_DEFAULT_WARMUP[operand.indicator] ?? 0);

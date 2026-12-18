@@ -3,7 +3,7 @@ import { createDefaultConfig } from "../api/client";
 
 export const WORKSPACE_STORAGE_KEY = "folio-workspace-v1";
 
-function mergeConfigDefaults(raw: unknown): BacktestConfig {
+export function mergeConfigDefaults(raw: unknown): BacktestConfig {
   const defaults = createDefaultConfig();
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return defaults;
   const cfg = raw as Partial<BacktestConfig>;
