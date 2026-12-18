@@ -141,6 +141,37 @@ def test_rebalance_scales_buys_proportionally_when_fees_exceed_cash() -> None:
     assert result.weights_history["BBB"][0] == pytest.approx(0.5)
 
 
+def test_integer_withdrawal_liquidates_holdings_pro_rata() -> None:
+    dates = pd.bdate_range("2024-01-01", "2024-03-31")
+    market = _market(dates, {"AAA": [100.0] * len(dates), "BBB": [100.0] * len(dates)})
+    tree = WeightNode(
+        method="specified",
+        weights=[0.5, 0.5],
+        children=[AssetNode(symbol="AAA"), AssetNode(symbol="BBB")],
+    )
+    config = _config(
+        dates[0].strftime("%Y-%m-%d"),
+        dates[-1].strftime("%Y-%m-%d"),
+        initial_capital=20000.0,
+        share_granularity="integer",
+        withdrawal={
+            "frequency": "monthly",
+            "mode": "fixed_amount",
+            "annual_amount": 12000.0,
+            "cpi_adjusted": False,
+            "start_date": "2024-02-01",
+        },
+    )
+    result = run_simulation(tree, config, market)
+    sales = [
+        entry
+        for entry in result.ledger
+        if entry.event_type == "WITHDRAWAL" and entry.date == "2024-02-01"
+    ]
+    assert {entry.symbol for entry in sales} == {"AAA", "BBB"}
+    assert all(entry.shares_delta == pytest.approx(-5.0) for entry in sales)
+
+
 def test_same_close_calendar_does_not_rebalance_on_mid_period_last_bar() -> None:
     dates = pd.bdate_range("2024-01-02", "2024-02-15")
     a = [100.0 * (1.0 + 0.002 * i) for i in range(len(dates))]

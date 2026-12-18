@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Download } from "lucide-react";
 import type { BacktestRunResponse, LedgerEntry } from "../api/types";
 import { api } from "../api/client";
@@ -16,6 +16,10 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({ ledger, runId, fullRun
   const [symbolQuery, setSymbolQuery] = useState<string>("");
   const [page, setPage] = useState(0);
   const pageSize = 50;
+
+  useEffect(() => {
+    setPage(0);
+  }, [ledger]);
 
   const eventTypes = useMemo(() => {
     const s = new Set(ledger.map((l) => l.event_type));

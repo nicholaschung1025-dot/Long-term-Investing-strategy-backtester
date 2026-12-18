@@ -185,7 +185,7 @@ export interface HealthResponse {
 
 export interface CacheMeta {
   symbol: string;
-  source: "yfinance" | "fred" | "csv";
+  source: "yfinance" | "fred" | "fred_bundled" | "csv";
   first_date: string;
   last_date: string;
   row_count: number;

@@ -75,11 +75,11 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({ config, onChange }) =>
         <FieldRow label={`Initial Capital (${config.fx_enabled ? (config.base_currency ?? "USD") : "USD"})`}>
           <input
             type="number"
-            min={100}
+            min={0}
             step={1000}
             className="input mono-num"
             value={config.initial_capital}
-            onChange={(e) => onChange({ ...config, initial_capital: Math.max(1, Number(e.target.value) || 100000) })}
+            onChange={(e) => onChange({ ...config, initial_capital: Math.max(0, Number(e.target.value) || 0) })}
           />
         </FieldRow>
         <FieldRow label="Multi-Currency FX">

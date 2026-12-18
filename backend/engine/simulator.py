@@ -917,15 +917,14 @@ class _PortfolioState:
                 slip = config.friction.slippage_bps / 10_000.0
                 comm_bps = config.friction.commission_bps / 10_000.0
                 cash_to_apply = remaining
-                cash_needed = remaining
+                equity_target = remaining
                 for symbol, market_val in equity_values.items():
                     if cash_to_apply <= 1e-9:
                         break
                     raw = prices[symbol]
                     held = self.shares[symbol]
-                    share_fraction = 1.0 if integer else (market_val / total_equity)
-                    target_needed = cash_needed if integer else remaining
-                    share_needed = target_needed * share_fraction
+                    share_fraction = market_val / total_equity
+                    share_needed = equity_target * share_fraction
                     extra_bps = self._fx_spread_bps(symbol)
                     net_per_share = raw * (1.0 - slip) - raw * comm_bps
                     if extra_bps > 0.0:
@@ -951,7 +950,6 @@ class _PortfolioState:
                     self.unallocated_cash_pool += proceeds
                     applied = min(proceeds, cash_to_apply)
                     cash_to_apply -= applied
-                    cash_needed = max(0.0, cash_needed - applied)
                     self._record(
                         date=date,
                         event_type="WITHDRAWAL",

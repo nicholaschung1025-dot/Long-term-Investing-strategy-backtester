@@ -87,7 +87,7 @@ export const MultiStepLoader: React.FC<MultiStepLoaderProps> = ({
                   style={{
                     fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
                     fontSize: 12,
-                    color: "var(--text-main)",
+                    color: "var(--text-primary)",
                   }}
                 >
                   {`${progress!.completed} / ${progress!.total} (${pct}%)`}
@@ -137,7 +137,7 @@ export const MultiStepLoader: React.FC<MultiStepLoaderProps> = ({
                     />
                   </span>
                 )}
-                <span style={{ color: idx === activeIdx ? "var(--text-main)" : "var(--text-muted)" }}>{step}</span>
+                <span style={{ color: idx === activeIdx ? "var(--text-primary)" : "var(--text-muted)" }}>{step}</span>
               </div>
             ))}
           </div>

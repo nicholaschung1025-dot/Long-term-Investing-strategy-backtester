@@ -278,7 +278,7 @@ export const RollingCrisisView: React.FC<RollingCrisisViewProps> = ({ result, th
                         className="mono-num"
                         style={{ padding: "5px 4px", textAlign: "right", background: bg }}
                       >
-                        {val === null ? "—" : (val * 100).toFixed(1)}
+                        {val === null ? "—" : fmtPct(val, 1)}
                       </td>
                     );
                   })}

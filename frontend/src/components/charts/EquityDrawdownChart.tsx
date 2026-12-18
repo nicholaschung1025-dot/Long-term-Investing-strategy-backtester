@@ -343,7 +343,7 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
       ],
       series: allSeries,
     };
-  }, [dates, strategies, benchmarks, theme, inflationAdjusted, logScale, crises, focusRange, brushMode, valueFormat]);
+  }, [dates, strategies, benchmarks, theme, inflationAdjusted, logScale, crises, focusRange, brushMode, valueFormat, currency]);
 
   return (
     <div style={{ position: "relative" }}>

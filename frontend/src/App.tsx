@@ -165,6 +165,13 @@ export const App: React.FC = () => {
     setConfig(preset.default_config);
   };
 
+  const handleToggleTheme = () => {
+    const next: ThemeMode = theme === "light" ? "dark" : "light";
+    // Update CSS tokens before render so chart useMemo recomputes with new colors.
+    document.documentElement.setAttribute("data-theme", next);
+    setTheme(next);
+  };
+
   const handleSaveStrategy = async () => {
     setIsSaving(true);
     setStatusError(null);
@@ -189,7 +196,7 @@ export const App: React.FC = () => {
       activeTab={activeTab}
       onTabChange={setActiveTab}
       theme={theme}
-      onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+      onToggleTheme={handleToggleTheme}
       presets={presets}
       selectedPresetId={selectedPresetId}
       onSelectPreset={handleSelectPreset}
@@ -225,7 +232,9 @@ export const App: React.FC = () => {
             theme={theme}
             onSaveStrategy={() => void handleSaveStrategy()}
             isSaving={isSaving}
-            availableSymbols={tickers.filter((t) => t.source !== "fred").map((t) => t.symbol)}
+            availableSymbols={tickers
+              .filter((t) => t.source === "yfinance" || t.source === "csv")
+              .map((t) => t.symbol)}
             provenanceDrift={provenanceDrift}
             snapshotFingerprint={snapshotFingerprint}
           />
