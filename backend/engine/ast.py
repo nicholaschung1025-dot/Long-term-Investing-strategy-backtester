@@ -80,6 +80,13 @@ class ConstantOperand(_Node):
     kind: Literal["constant"] = "constant"
     value: float
 
+    @field_validator("value")
+    @classmethod
+    def _finite_value(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("constant value must be finite")
+        return value
+
 
 class IndicatorOperand(_Node):
     kind: Literal["indicator"] = "indicator"
@@ -97,10 +104,17 @@ class IndicatorOperand(_Node):
     def _check_window(self) -> IndicatorOperand:
         if self.indicator == "price" and self.window is not None:
             raise ValueError("price indicator does not accept a window")
+        if (
+            self.indicator in ("obv", "macd", "macd_signal", "macd_hist")
+            and self.window is not None
+        ):
+            raise ValueError(f"{self.indicator} indicator does not accept a window")
         if self.indicator in ("sma", "ema", "cum_return", "volatility") and self.window is None:
             raise ValueError(f"{self.indicator} indicator requires a window >= 1")
         if self.window is not None and self.window < 1:
             raise ValueError("window must be >= 1 when provided")
+        if self.indicator == "volatility" and self.window is not None and self.window < 2:
+            raise ValueError("volatility window must be >= 2")
         return self
 
 
@@ -164,7 +178,7 @@ class FilterRankNode(_Node):
     select: Literal["top", "bottom"] = "top"
     count: int = Field(default=1, ge=1)
     weight_method: Literal["equal", "inverse_vol"] = "equal"
-    vol_lookback_days: int = 63
+    vol_lookback_days: int = Field(default=63, ge=2)
     candidates: list[AssetNode] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -173,6 +187,8 @@ class FilterRankNode(_Node):
             raise ValueError(
                 f"count {self.count} exceeds candidate count {len(self.candidates)}"
             )
+        if self.metric == "volatility" and self.window < 2:
+            raise ValueError("volatility window must be >= 2")
         return self
 
 
@@ -232,12 +248,18 @@ def _operand_warmup(
     if operand.indicator == "price":
         return 0
     if operand.indicator == "drawdown":
-        warmup = operand.window or 0
+        warmth = operand.window or 0
     else:
-        warmup = operand.window or _DEFAULT_WARMUP_WINDOWS.get(operand.indicator, 0)
+        warmth = operand.window or _DEFAULT_WARMUP_WINDOWS.get(operand.indicator, 0)
+        if operand.indicator == "adx":
+            warmth = 2 * warmth - 1
+        elif operand.indicator == "stoch_d":
+            warmth = warmth + 2
+        elif operand.indicator in ("cum_return", "volatility", "rsi"):
+            warmth += 1
     if operand.timeframe == "weekly":
-        return warmup * 5
-    return warmup
+        return warmth * 5
+    return warmth
 
 
 def _visit_operand(
@@ -254,6 +276,8 @@ def _visit_operand(
 def _validate_specified_weights(node: WeightNode, ctx: _WalkContext) -> None:
     if node.weights is None:
         raise ValueError(f"Weight node {node.id} (specified) requires weights")
+    if any(not math.isfinite(weight) for weight in node.weights):
+        raise ValueError(f"Weight node {node.id}: weights must be finite")
     if len(node.weights) != len(node.children):
         raise ValueError(
             f"Weight node {node.id}: weights length {len(node.weights)} "
@@ -284,7 +308,7 @@ def _visit(node: StrategyNode, fallback_id: str, ctx: _WalkContext) -> None:
 
     if isinstance(node, WeightNode):
         if node.method == "inverse_vol":
-            ctx.bump_warmup(node.lookback_days)
+            ctx.bump_warmup(node.lookback_days + 1)
             if any(
                 isinstance(child, AssetNode) and child.symbol == "CASH"
                 for child in node.children
@@ -309,9 +333,12 @@ def _visit(node: StrategyNode, fallback_id: str, ctx: _WalkContext) -> None:
 
     if isinstance(node, FilterRankNode):
         extra_lookback = (
-            node.vol_lookback_days if node.weight_method == "inverse_vol" else 0
+            node.vol_lookback_days + 1 if node.weight_method == "inverse_vol" else 0
         )
-        ctx.bump_warmup(max(node.window, extra_lookback))
+        metric_warmup = node.window + (
+            1 if node.metric in ("cum_return", "volatility", "rsi") else 0
+        )
+        ctx.bump_warmup(max(metric_warmup, extra_lookback))
         for index, candidate in enumerate(node.candidates):
             _visit(candidate, f"{node.id}.c{index}", ctx)
 

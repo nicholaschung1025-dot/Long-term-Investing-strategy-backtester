@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react";
 import { Box, Grid } from "lucide-react";
 import type * as echarts from "echarts";
 import type { SweepMetric, SweepResult, ThemeMode } from "../../api/types";
-import { fmtNum, fmtPct, getChartTokens } from "../../utils/format";
+import { escapeHtml, fmtNum, fmtPct, getChartTokens } from "../../utils/format";
 import { EChartBox } from "./EChartBox";
 
 interface SweepHeatmapProps {
@@ -100,7 +100,7 @@ export const SweepHeatmap: React.FC<SweepHeatmapProps> = ({ result, metric, them
             const p = params as { value?: [number, number, number] };
             if (!p?.value) return "";
             const [xi, yi, val] = p.value;
-            return `${xAxis.label}: <b>${xAxis.values[xi]}</b><br/>${yAxis.label}: <b>${yAxis.values[yi]}</b><br/>${metric}: <b>${fmtVal(val)}</b>`;
+            return `${escapeHtml(xAxis.label)}: <b>${escapeHtml(xAxis.values[xi])}</b><br/>${escapeHtml(yAxis.label)}: <b>${escapeHtml(yAxis.values[yi])}</b><br/>${escapeHtml(metric)}: <b>${fmtVal(val)}</b>`;
           },
         },
         visualMap: {
@@ -199,8 +199,8 @@ export const SweepHeatmap: React.FC<SweepHeatmapProps> = ({ result, metric, them
           const cg = cagrMatrix[xi]?.[yi];
           const dd = mddMatrix[xi]?.[yi];
           return [
-            `<div><b>${xAxis.label}=${xAxis.values[xi]}</b>, <b>${yAxis.label}=${yAxis.values[yi]}</b></div>`,
-            `<div>${metric}: <b>${fmtVal(val)}</b></div>`,
+            `<div><b>${escapeHtml(xAxis.label)}=${escapeHtml(xAxis.values[xi])}</b>, <b>${escapeHtml(yAxis.label)}=${escapeHtml(yAxis.values[yi])}</b></div>`,
+            `<div>${escapeHtml(metric)}: <b>${fmtVal(val)}</b></div>`,
             `<div>Sharpe: ${fmtNum(sh, 2)} · CAGR: ${fmtPct(cg, 2, true)} · MDD: ${fmtPct(dd, 2)}</div>`,
           ].join("");
         },

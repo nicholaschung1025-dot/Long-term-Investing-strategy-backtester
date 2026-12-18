@@ -23,7 +23,8 @@ def build_cash_adj_close(
         return pd.Series(1.0, index=index, dtype=float, name=CASH_SYMBOL)
 
     rates = tbill_annual_rates.reindex(index).ffill().bfill().fillna(0.0)
-    factors = (1.0 + rates.clip(lower=0.0)) ** (1.0 / TRADING_DAYS)
+    daily_rates = rates.shift(1).fillna(0.0)
+    factors = (1.0 + daily_rates.clip(lower=0.0)) ** (1.0 / TRADING_DAYS)
     factors.iloc[0] = 1.0
     return factors.cumprod().rename(CASH_SYMBOL)
 
@@ -110,6 +111,7 @@ def _compute_indicator_daily(
     window: int | None,
     effective_start_idx: int = 0,
     ohlcv: pd.DataFrame | None = None,
+    annualization_periods: int = TRADING_DAYS,
 ) -> pd.Series:
     prices = adj_close.astype(float)
 
@@ -154,7 +156,7 @@ def _compute_indicator_daily(
     if indicator == "volatility":
         returns = prices.pct_change()
         return returns.rolling(window=window, min_periods=window).std(ddof=1) * math.sqrt(
-            TRADING_DAYS
+            annualization_periods
         )
 
     if indicator in ("bb_mid", "bb_upper", "bb_lower"):
@@ -310,9 +312,23 @@ def _resample_weekly_to_daily(
         weekly_start = int((weekly_prices.index < start_date).sum())
 
     weekly_result = _compute_indicator_daily(
-        weekly_prices, indicator, window, weekly_start, weekly_ohlcv
+        weekly_prices, indicator, window, weekly_start, weekly_ohlcv, annualization_periods=52
     )
-    return weekly_result.reindex(daily_index, method="ffill")
+    result = weekly_result.reindex(daily_index, method="ffill")
+    if indicator in ("drawdown", "vwap") and window is None:
+        first_valid = weekly_result.first_valid_index()
+        start_date = daily_index[min(max(effective_start_idx, 0), len(daily_index) - 1)]
+        if first_valid is None:
+            end_date = daily_index[-1]
+        else:
+            end_date = pd.Timestamp(first_valid) - pd.Timedelta(days=1)
+        mask = (daily_index >= start_date) & (daily_index <= end_date)
+        if mask.any():
+            if indicator == "drawdown":
+                result.loc[mask] = 0.0
+            else:
+                result.loc[mask] = prices.reindex(daily_index).loc[mask]
+    return result
 
 
 def compute_indicator(
@@ -378,7 +394,19 @@ class IndicatorCache:
     ) -> float:
         # 嚴格拒絕 NaN 指標值，避免 warmup 不足時無聲退化
         value = float(self.get(symbol, indicator, window, timeframe).iloc[idx])
-        if math.isnan(value):
+        if not math.isfinite(value):
+            if (
+                math.isnan(value)
+                and window is None
+                and self._effective_start_idx > 0
+                and idx == self._effective_start_idx - 1
+            ):
+                if indicator == "drawdown":
+                    return 0.0
+                if indicator == "vwap":
+                    prior = float(self._adj_close_map[symbol].iloc[idx])
+                    if math.isfinite(prior):
+                        return prior
             raise ValueError(
                 f"{indicator}(window={window}) for {symbol} is NaN at index {idx} "
                 "(insufficient warmup)"

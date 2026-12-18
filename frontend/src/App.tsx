@@ -242,6 +242,7 @@ export const App: React.FC = () => {
             offlineOnly={offlineOnly}
             theme={theme}
             onRefreshSets={() => void refreshMetadata()}
+            onConfigChange={setConfig}
           />
         )}
 

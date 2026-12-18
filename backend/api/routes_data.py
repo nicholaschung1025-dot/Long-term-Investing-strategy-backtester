@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from backend.data.cache import (
     YAHOO_FX_PAIRS,
@@ -30,9 +31,11 @@ def get_ctx(request: Request) -> AppContext:
 
 router = APIRouter(prefix="/api/v1/data", tags=["data"])
 
+MAX_CSV_UPLOAD_BYTES = 10 * 1024 * 1024
+
 
 class RefreshRequest(BaseModel):
-    symbols: list[str] = Field(default_factory=list)
+    symbols: list[str] = Field(default_factory=list, max_length=100)
     include_macro: bool = True
     force: bool = True
 
@@ -62,6 +65,8 @@ def get_ticker_meta(symbol: str, request: Request) -> CacheMeta:
 def refresh_data(payload: RefreshRequest, request: Request) -> RefreshResponse:
     # 逐檔更新快取；手動匯入的 CSV 標的會被鎖定並跳過自動覆寫
     ctx = get_ctx(request)
+    if ctx.offline_only:
+        raise HTTPException(status_code=409, detail="Data refresh is disabled in offline mode")
     refreshed: list[str] = []
     skipped_csv: list[str] = []
     errors: dict[str, str] = {}
@@ -82,12 +87,13 @@ def refresh_data(payload: RefreshRequest, request: Request) -> RefreshResponse:
             continue
         seen_targets.add(target_sym)
         try:
-            meta = ctx.cache_mgr.get_meta(target_sym)
-            if meta is not None and meta.source == "csv":
+            refreshed_meta = ctx.cache_mgr.refresh_equity(
+                target_sym, force=payload.force
+            )
+            if refreshed_meta is None:
                 skipped_csv.append(target_sym)
-                continue
-            ctx.cache_mgr.refresh_equity(target_sym, force=payload.force)
-            refreshed.append(target_sym)
+            else:
+                refreshed.append(target_sym)
         except Exception as exc:  # noqa: BLE001
             errors[target_sym] = str(exc)
 
@@ -110,9 +116,11 @@ async def import_csv(
 ) -> CacheMeta:
     # 上傳使用者自訂 CSV 並鎖定該 symbol（source="csv"），直到執行 reset_csv_override 才解除
     ctx = get_ctx(request)
-    content = await file.read()
+    content = await file.read(MAX_CSV_UPLOAD_BYTES + 1)
+    if len(content) > MAX_CSV_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="CSV file too large")
     try:
-        return ctx.cache_mgr.import_csv(symbol, content)
+        return await run_in_threadpool(ctx.cache_mgr.import_csv, symbol, content)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -120,6 +128,8 @@ async def import_csv(
 @router.delete("/tickers/{symbol}/csv", response_model=CacheMeta)
 def reset_csv_override(symbol: str, request: Request) -> CacheMeta:
     ctx = get_ctx(request)
+    if ctx.offline_only:
+        raise HTTPException(status_code=409, detail="CSV override reset is disabled in offline mode")
     try:
         return ctx.cache_mgr.reset_csv_override(symbol)
     except Exception as exc:  # noqa: BLE001

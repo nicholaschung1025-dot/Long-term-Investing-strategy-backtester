@@ -43,8 +43,10 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
   const [mcError, setMcError] = useState<string | null>(null);
   const [mcResult, setMcResult] = useState<MonteCarloResult | null>(null);
   const [mcProgress, setMcProgress] = useState<{ completed: number; total: number } | null>(null);
+  const [mcCancelling, setMcCancelling] = useState(false);
   const mcJobIdRef = useRef<string | null>(null);
   const sweepJobIdRef = useRef<string | null>(null);
+  const runGenerationRef = useRef(0);
 
   // Sweep state
   const [metric, setMetric] = useState<SweepMetric>("sharpe_ratio");
@@ -60,6 +62,7 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
   const [sweepResult, setSweepResult] = useState<SweepResult | null>(null);
   const [sweepMetricRendered, setSweepMetricRendered] = useState<SweepMetric>("sharpe_ratio");
   const [sweepProgress, setSweepProgress] = useState<{ completed: number; total: number } | null>(null);
+  const [sweepCancelling, setSweepCancelling] = useState(false);
   const cancelledRef = useRef(false);
 
   useEffect(() => {
@@ -69,10 +72,19 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    runGenerationRef.current += 1;
+    setMcResult(null);
+    setSweepResult(null);
+    setMcError(null);
+    setSweepError(null);
+  }, [strategyName, tree, config, offlineOnly]);
+
   const astCandidates = useMemo(() => extractSweepableAstPaths(tree), [tree]);
   const allCandidates = useMemo(() => [...astCandidates, ...CONFIG_SWEEP_CANDIDATES], [astCandidates]);
 
   const runMc = async () => {
+    const generation = runGenerationRef.current;
     setMcRunning(true);
     setMcError(null);
     setMcProgress(null);
@@ -89,12 +101,17 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
         offline_only: offlineOnly,
       });
       mcJobIdRef.current = job.job_id;
-      while (job.status === "running" && !cancelledRef.current) {
+      while (
+        job.status === "running" &&
+        !cancelledRef.current &&
+        generation === runGenerationRef.current
+      ) {
         setMcProgress({ completed: job.completed, total: job.total });
         await new Promise((resolve) => setTimeout(resolve, 250));
-        if (cancelledRef.current) break;
+        if (cancelledRef.current || generation !== runGenerationRef.current) break;
         job = await api.getMonteCarloJob(job.job_id);
       }
+      if (generation !== runGenerationRef.current) return;
       if (job.status === "cancelled") {
         if (!cancelledRef.current) setMcProgress({ completed: job.completed, total: job.total });
       } else if (!cancelledRef.current) {
@@ -107,7 +124,7 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
         }
       }
     } catch (e) {
-      if (!cancelledRef.current) {
+      if (!cancelledRef.current && generation === runGenerationRef.current) {
         setMcError(e instanceof Error ? e.message : "Monte Carlo failed");
       }
     } finally {
@@ -130,6 +147,7 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
       });
 
   const runSweep = async () => {
+    const generation = runGenerationRef.current;
     setSweepRunning(true);
     setSweepError(null);
     setSweepProgress(null);
@@ -157,12 +175,17 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
         offline_only: offlineOnly,
       });
       sweepJobIdRef.current = job.job_id;
-      while (job.status === "running" && !cancelledRef.current) {
+      while (
+        job.status === "running" &&
+        !cancelledRef.current &&
+        generation === runGenerationRef.current
+      ) {
         setSweepProgress({ completed: job.completed, total: job.total });
         await new Promise((resolve) => setTimeout(resolve, 250));
-        if (cancelledRef.current) break;
+        if (cancelledRef.current || generation !== runGenerationRef.current) break;
         job = await api.getSweepJob(job.job_id);
       }
+      if (generation !== runGenerationRef.current) return;
       if (!cancelledRef.current) {
         if (job.status === "error") {
           throw new Error(job.error || "Parameter sweep failed");
@@ -174,7 +197,7 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
         }
       }
     } catch (e) {
-      if (!cancelledRef.current) {
+      if (!cancelledRef.current && generation === runGenerationRef.current) {
         setSweepError(e instanceof Error ? e.message : "Parameter sweep failed");
       }
     } finally {
@@ -186,14 +209,32 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
     }
   };
 
-  const handleCancelMc = () => {
+  const handleCancelMc = async () => {
     const jobId = mcJobIdRef.current;
-    if (jobId) void api.cancelMonteCarloJob(jobId).catch(() => undefined);
+    if (!jobId || mcCancelling) return;
+    setMcCancelling(true);
+    setMcError(null);
+    try {
+      await api.cancelMonteCarloJob(jobId);
+    } catch (e) {
+      setMcError(e instanceof Error ? e.message : "Cancel Monte Carlo failed");
+    } finally {
+      setMcCancelling(false);
+    }
   };
 
-  const handleCancelSweep = () => {
+  const handleCancelSweep = async () => {
     const jobId = sweepJobIdRef.current;
-    if (jobId) void api.cancelSweepJob(jobId).catch(() => undefined);
+    if (!jobId || sweepCancelling) return;
+    setSweepCancelling(true);
+    setSweepError(null);
+    try {
+      await api.cancelSweepJob(jobId);
+    } catch (e) {
+      setSweepError(e instanceof Error ? e.message : "Cancel sweep failed");
+    } finally {
+      setSweepCancelling(false);
+    }
   };
 
   const survPct = mcResult ? Math.round(mcResult.fire_survival_rate) : null;
@@ -315,6 +356,7 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
             steps={["Aligning historical return blocks", "Sampling bootstrap paths", "Computing percentile envelopes & success rate"]}
             progress={mcProgress}
             onCancel={handleCancelMc}
+            cancelDisabled={mcCancelling}
           />
 
           {mcResult && (
@@ -558,6 +600,7 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
             steps={["Validating parameter grid & warmup", "Simulating parameter combinations", "Aggregating metric heatmap & best combo"]}
             progress={sweepProgress}
             onCancel={handleCancelSweep}
+            cancelDisabled={sweepCancelling}
           />
 
           {sweepResult && <SweepHeatmap result={sweepResult} metric={sweepMetricRendered} theme={theme} />}

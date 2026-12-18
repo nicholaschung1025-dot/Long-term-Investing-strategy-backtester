@@ -27,6 +27,7 @@ interface ComparePageProps {
   offlineOnly: boolean;
   theme: ThemeMode;
   onRefreshSets: () => void;
+  onConfigChange?: (config: BacktestConfig) => void;
 }
 
 export const ComparePage: React.FC<ComparePageProps> = ({
@@ -39,6 +40,7 @@ export const ComparePage: React.FC<ComparePageProps> = ({
   offlineOnly,
   theme,
   onRefreshSets,
+  onConfigChange,
 }) => {
   const [selectedPresetIds, setSelectedPresetIds] = useState<string[]>(() =>
     presets.slice(0, 2).map((p) => p.id),
@@ -53,6 +55,7 @@ export const ComparePage: React.FC<ComparePageProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<BacktestRunResponse | null>(null);
   const [setName, setSetName] = useState("Core Comparison");
+  const customSavedStrategies = savedStrategies.filter((s) => !s.is_preset);
 
   const runComparison = async () => {
     setRunning(true);
@@ -93,13 +96,28 @@ export const ComparePage: React.FC<ComparePageProps> = ({
 
   const saveSet = async () => {
     if (!selectedSavedIds.length) return;
-    await api.createComparisonSet({
-      name: setName.trim() || "Comparison Set",
-      strategy_ids: selectedSavedIds,
-      benchmarks: benchSpy ? [{ kind: "ticker", value: "SPY", label: "SPY" }] : [],
-      shared_config: sharedConfig,
-    });
-    onRefreshSets();
+    setError(null);
+    try {
+      await api.createComparisonSet({
+        name: setName.trim() || "Comparison Set",
+        strategy_ids: selectedSavedIds,
+        benchmarks: benchSpy ? [{ kind: "ticker", value: "SPY", label: "SPY" }] : [],
+        shared_config: sharedConfig,
+      });
+      onRefreshSets();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Save comparison set failed");
+    }
+  };
+
+  const applyComparisonSet = (cs: ComparisonSetRecord) => {
+    const validIds = new Set(customSavedStrategies.map((s) => s.id));
+    setSelectedSavedIds(cs.strategy_ids.filter((id) => validIds.has(id)));
+    const savedBenchmarks = cs.benchmarks ?? [];
+    setBenchSpy(
+      savedBenchmarks.some((b) => b.kind === "ticker" && b.value.trim().toUpperCase() === "SPY"),
+    );
+    if (cs.shared_config) onConfigChange?.(cs.shared_config);
   };
 
   const allRows = result ? [...result.strategies, ...result.benchmarks] : [];
@@ -240,7 +258,7 @@ export const ComparePage: React.FC<ComparePageProps> = ({
             );
           })}
 
-          {savedStrategies.map((s) => {
+          {customSavedStrategies.map((s) => {
             const active = selectedSavedIds.includes(s.id);
             return (
               <button
@@ -259,29 +277,33 @@ export const ComparePage: React.FC<ComparePageProps> = ({
           })}
         </div>
 
-        {savedStrategies.length > 0 && (
+        {(customSavedStrategies.length > 0 || comparisonSets.length > 0) && (
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
-            <input
-              type="text"
-              className="input"
-              value={setName}
-              onChange={(e) => setSetName(e.target.value)}
-              style={{ width: 180 }}
-            />
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={!selectedSavedIds.length}
-              onClick={saveSet}
-            >
-              Save Comparison Set
-            </button>
+            {customSavedStrategies.length > 0 && (
+              <>
+                <input
+                  type="text"
+                  className="input"
+                  value={setName}
+                  onChange={(e) => setSetName(e.target.value)}
+                  style={{ width: 180 }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!selectedSavedIds.length}
+                  onClick={saveSet}
+                >
+                  Save Comparison Set
+                </button>
+              </>
+            )}
             {comparisonSets.map((cs) => (
               <span key={cs.id} className="tag-pill" style={{ gap: 6 }}>
                 <button
                   type="button"
                   style={{ border: "none", background: "transparent", cursor: "pointer", padding: 0 }}
-                  onClick={() => setSelectedSavedIds(cs.strategy_ids)}
+                  onClick={() => applyComparisonSet(cs)}
                 >
                   {cs.name} ({cs.strategy_ids.length})
                 </button>
@@ -289,8 +311,13 @@ export const ComparePage: React.FC<ComparePageProps> = ({
                   type="button"
                   style={{ border: "none", background: "transparent", cursor: "pointer", padding: 0 }}
                   onClick={async () => {
-                    await api.deleteComparisonSet(cs.id);
-                    onRefreshSets();
+                    setError(null);
+                    try {
+                      await api.deleteComparisonSet(cs.id);
+                      onRefreshSets();
+                    } catch (e) {
+                      setError(e instanceof Error ? e.message : "Delete comparison set failed");
+                    }
                   }}
                 >
                   <Trash2 size={11} />
@@ -519,6 +546,7 @@ export const ComparePage: React.FC<ComparePageProps> = ({
               logScale={logScale}
               crises={primaryCrises}
               valueFormat={base100 ? "index" : "currency"}
+              currency={sharedConfig.base_currency ?? "USD"}
             />
           </div>
 

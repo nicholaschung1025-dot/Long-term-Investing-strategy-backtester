@@ -95,6 +95,46 @@ describe("workspace persistence (localStorage)", () => {
     );
     expect(loadWorkspaceState()).toBeNull();
   });
+
+  it("migrates legacy preset_60_40 benchmark values", () => {
+    const { store } = stubWindowLocalStorage();
+    store.set(
+      WORKSPACE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        strategyName: "Legacy",
+        selectedPresetId: "",
+        tree: sampleTree,
+        config: sampleConfig,
+        benchmarks: [{ kind: "preset", value: "preset_60_40", label: "60/40" }],
+        offlineOnly: false,
+      }),
+    );
+    const loaded = loadWorkspaceState();
+    expect(loaded?.benchmarks).toEqual([
+      { kind: "preset", value: "classic-60-40", label: "60/40" },
+    ]);
+  });
+
+  it("merges missing legacy config fields with defaults", () => {
+    const { store } = stubWindowLocalStorage();
+    store.set(
+      WORKSPACE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        strategyName: "Old Config",
+        selectedPresetId: "",
+        tree: sampleTree,
+        config: { start_date: "2020-01-01", end_date: "2024-12-31" },
+        benchmarks: [],
+        offlineOnly: false,
+      }),
+    );
+    const loaded = loadWorkspaceState();
+    expect(loaded?.config.initial_capital).toBe(sampleConfig.initial_capital);
+    expect(loaded?.config.dca.drawdown_boost_tiers).toEqual([]);
+    expect(loaded?.config.friction.slippage_bps).toBe(sampleConfig.friction.slippage_bps);
+  });
 });
 
 describe("strategy JSON export/import round-trip", () => {

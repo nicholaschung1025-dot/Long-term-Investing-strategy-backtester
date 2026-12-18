@@ -61,13 +61,58 @@ class MonthlyReturnEntry(BaseModel):
     return_pct: float
 
 
+def active_window_bounds(result: SimulationResult) -> tuple[int, int]:
+    """Return inclusive ``(first_active, last_active)`` index pair for a result."""
+    if not result.dates:
+        return 0, -1
+    first_active = 0
+    for i, nav in enumerate(result.nav_nominal):
+        cashflow = result.external_cashflows[i] if i < len(result.external_cashflows) else 0.0
+        if nav > 0.0 or abs(cashflow) > 0.0:
+            first_active = i
+            break
+    last_active = len(result.dates) - 1
+    if result.depleted_date is not None and result.depleted_date in result.dates:
+        last_active = result.dates.index(result.depleted_date)
+    return first_active, last_active
+
+
 def compute_monthly_returns(
-    dates: pd.DatetimeIndex, nav_series: pd.Series
+    dates: pd.DatetimeIndex,
+    nav_series: pd.Series,
+    *,
+    twr_returns: pd.Series | None = None,
 ) -> list[MonthlyReturnEntry]:
-    """Calendar-month returns from month-start base to month-end NAV, in percent."""
+    """Calendar-month returns, in percent, using TWR when supplied."""
     date_idx = pd.DatetimeIndex(dates)
     if len(date_idx) == 0 or nav_series is None or len(nav_series) == 0:
         return []
+    if twr_returns is not None and len(twr_returns) == len(date_idx):
+        returns = pd.to_numeric(pd.Series(twr_returns), errors="coerce").astype(float)
+        returns.index = date_idx
+        frame = pd.DataFrame(
+            {
+                "ret": returns.to_numpy(dtype=float),
+                "year": date_idx.year,
+                "month": date_idx.month,
+            },
+            index=date_idx,
+        ).sort_index()
+        entries: list[MonthlyReturnEntry] = []
+        for (year, month), group in frame.groupby(["year", "month"], sort=True):
+            values = group["ret"].to_numpy(dtype=float)
+            if values.size == 0 or not np.isfinite(values).all():
+                continue
+            return_pct = (float(np.prod(1.0 + values)) - 1.0) * 100.0
+            if math.isfinite(return_pct):
+                entries.append(
+                    MonthlyReturnEntry(
+                        year=int(year),
+                        month=int(month),
+                        return_pct=float(return_pct),
+                    )
+                )
+        return entries
     nav = pd.to_numeric(pd.Series(nav_series), errors="coerce").astype(float)
     if len(nav) == len(date_idx):
         nav.index = date_idx
@@ -148,7 +193,7 @@ def _drawdown_stats(
     if twr_series.empty:
         return 0.0, None, None, None, 0, 0.0
     cum = (1.0 + twr_series).cumprod()
-    peaks = cum.cummax()
+    peaks = cum.cummax().clip(lower=1.0)
     dd = cum / peaks - 1.0
     ulcer = float(np.sqrt(np.mean(np.square(dd.to_numpy(dtype=float)))))
 
@@ -232,14 +277,7 @@ def compute_metrics(
     rf_slice = market.tbill_rate.iloc[start : start + len(result.dates)].astype(float).to_numpy()
 
     # Active slice: from first positive-invested day through depleted_date (if depleted)
-    first_active = 0
-    for i, nav in enumerate(result.nav_nominal):
-        if nav > 0.0 or abs(result.external_cashflows[i]) > 0.0:
-            first_active = i
-            break
-    last_active = len(result.dates) - 1
-    if result.depleted_date is not None and result.depleted_date in result.dates:
-        last_active = result.dates.index(result.depleted_date)
+    first_active, last_active = active_window_bounds(result)
 
     act_dates = result.dates[first_active : last_active + 1]
     act_dates_idx = dates_idx[first_active : last_active + 1]

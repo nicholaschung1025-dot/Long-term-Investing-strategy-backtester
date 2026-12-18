@@ -50,7 +50,9 @@ def _offline_fred() -> _OfflineFredProvider:
     return _OfflineFredProvider(bundled_dir=Path("data_cache/bundled"))
 
 
-def _create_client(tmp_path: Path, rate_limit_per_min: int = 120) -> TestClient:
+def _create_client(
+    tmp_path: Path, rate_limit_per_min: int = 120, offline_only: bool = True
+) -> TestClient:
     dates = pd.bdate_range("2020-01-01", "2023-12-29")
     provider = _SyntheticProvider(
         {
@@ -64,7 +66,7 @@ def _create_client(tmp_path: Path, rate_limit_per_min: int = 120) -> TestClient:
         data_dir=tmp_path,
         provider=provider,
         fred=_offline_fred(),
-        offline_only=True,
+        offline_only=offline_only,
         rate_limit_per_min=rate_limit_per_min,
     )
     return TestClient(app)
@@ -97,7 +99,7 @@ def test_security_headers_on_health(tmp_path: Path) -> None:
 
 
 def test_rate_limiter_on_data_refresh(tmp_path: Path) -> None:
-    client = _create_client(tmp_path, rate_limit_per_min=2)
+    client = _create_client(tmp_path, rate_limit_per_min=2, offline_only=False)
     payload = {"symbols": ["SPY"], "include_macro": False, "force": True}
     for _ in range(2):
         resp = client.post("/api/v1/data/refresh", json=payload)

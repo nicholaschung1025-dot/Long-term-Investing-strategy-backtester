@@ -84,6 +84,7 @@ function cleanOperand(op: StrategyNode extends never ? never : import("./types")
     symbol: op.symbol.trim().toUpperCase(),
     indicator: op.indicator,
     window: op.window ?? null,
+    ...(op.timeframe ? { timeframe: op.timeframe } : {}),
   };
 }
 
@@ -139,58 +140,67 @@ export function cleanStrategyNode(node: StrategyNode): StrategyNode {
 
 /** Strips unknown fields from BacktestConfig before API calls. */
 export function cleanBacktestConfig(cfg: BacktestConfig): BacktestConfig {
+  const num = (value: unknown, fallback: number): number => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  };
   return {
     start_date: cfg.start_date || null,
     end_date: cfg.end_date || null,
-    initial_capital: Number(cfg.initial_capital),
-    execution_timing: cfg.execution_timing,
-    share_granularity: cfg.share_granularity,
-    cash_yield_mode: cfg.cash_yield_mode,
-    inflation_mode: cfg.inflation_mode,
-    fixed_inflation_rate: Number(cfg.fixed_inflation_rate),
+    initial_capital: num(cfg.initial_capital, 100000),
+    execution_timing: cfg.execution_timing ?? "next_open",
+    share_granularity: cfg.share_granularity ?? "fractional",
+    cash_yield_mode: cfg.cash_yield_mode ?? "tbill",
+    inflation_mode: cfg.inflation_mode ?? "historical_cpi",
+    fixed_inflation_rate: num(cfg.fixed_inflation_rate, 0.025),
     base_currency: cfg.base_currency ?? "USD",
     symbol_currencies: cfg.symbol_currencies ?? {},
     fx_enabled: Boolean(cfg.fx_enabled ?? false),
     dca: {
-      frequency: cfg.dca.frequency,
-      base_amount: Number(cfg.dca.base_amount),
-      step_up_mode: cfg.dca.step_up_mode,
-      step_up_rate: Number(cfg.dca.step_up_rate),
-      drawdown_boost_target: cfg.dca.drawdown_boost_target,
-      drawdown_boost_symbol: cfg.dca.drawdown_boost_symbol,
-      drawdown_boost_tiers: cfg.dca.drawdown_boost_tiers.map((t) => ({
-        threshold: Number(t.threshold),
-        boost_pct: Number(t.boost_pct),
-      })),
-      dca_on_start_date: Boolean(cfg.dca.dca_on_start_date),
-      start_date: cfg.dca.start_date || null,
-      end_date: cfg.dca.end_date || null,
+      frequency: cfg.dca?.frequency ?? "none",
+      base_amount: num(cfg.dca?.base_amount, 0),
+      step_up_mode: cfg.dca?.step_up_mode ?? "none",
+      step_up_rate: num(cfg.dca?.step_up_rate, 0),
+      drawdown_boost_target: cfg.dca?.drawdown_boost_target ?? "portfolio",
+      drawdown_boost_symbol: cfg.dca?.drawdown_boost_symbol ?? null,
+      drawdown_boost_tiers: Array.isArray(cfg.dca?.drawdown_boost_tiers)
+        ? cfg.dca.drawdown_boost_tiers.map((t) => ({
+            threshold: num(t.threshold, -0.1),
+            boost_pct: num(t.boost_pct, 0),
+          }))
+        : [],
+      dca_on_start_date: Boolean(cfg.dca?.dca_on_start_date ?? true),
+      start_date: cfg.dca?.start_date || null,
+      end_date: cfg.dca?.end_date || null,
     },
     withdrawal: {
-      frequency: cfg.withdrawal.frequency,
-      mode: cfg.withdrawal.mode,
-      annual_amount: Number(cfg.withdrawal.annual_amount),
-      annual_rate: Number(cfg.withdrawal.annual_rate),
-      cpi_adjusted: Boolean(cfg.withdrawal.cpi_adjusted),
-      start_date: cfg.withdrawal.start_date || null,
-      end_date: cfg.withdrawal.end_date || null,
+      frequency: cfg.withdrawal?.frequency ?? "none",
+      mode: cfg.withdrawal?.mode ?? "fixed_amount",
+      annual_amount: num(cfg.withdrawal?.annual_amount, 0),
+      annual_rate: num(cfg.withdrawal?.annual_rate, 0),
+      cpi_adjusted: Boolean(cfg.withdrawal?.cpi_adjusted ?? true),
+      start_date: cfg.withdrawal?.start_date || null,
+      end_date: cfg.withdrawal?.end_date || null,
     },
     dividend: {
-      tax_rate: Number(cfg.dividend.tax_rate),
-      mode: cfg.dividend.mode,
-      drip_commission_free: Boolean(cfg.dividend.drip_commission_free),
+      tax_rate: num(cfg.dividend?.tax_rate, 0),
+      mode: cfg.dividend?.mode ?? "drip",
+      drip_commission_free: Boolean(cfg.dividend?.drip_commission_free ?? true),
     },
     friction: {
-      commission_flat: Number(cfg.friction.commission_flat),
-      commission_bps: Number(cfg.friction.commission_bps),
-      slippage_bps: Number(cfg.friction.slippage_bps),
-      fx_spread_bps: Number(cfg.friction.fx_spread_bps ?? 0),
+      commission_flat: num(cfg.friction?.commission_flat, 0),
+      commission_bps: num(cfg.friction?.commission_bps, 0),
+      slippage_bps: num(cfg.friction?.slippage_bps, 5),
+      fx_spread_bps: num(cfg.friction?.fx_spread_bps, 0),
     },
     rebalance: {
-      calendar: cfg.rebalance.calendar,
-      drift_threshold: cfg.rebalance.drift_threshold === null ? null : Number(cfg.rebalance.drift_threshold),
-      signal_eval_frequency: cfg.rebalance.signal_eval_frequency,
-      min_trade_threshold: Number(cfg.rebalance.min_trade_threshold),
+      calendar: cfg.rebalance?.calendar ?? "none",
+      drift_threshold:
+        cfg.rebalance?.drift_threshold === null || cfg.rebalance?.drift_threshold === undefined
+          ? null
+          : num(cfg.rebalance.drift_threshold, 0.05),
+      signal_eval_frequency: cfg.rebalance?.signal_eval_frequency ?? "monthly",
+      min_trade_threshold: num(cfg.rebalance?.min_trade_threshold, 0.005),
     },
   };
 }

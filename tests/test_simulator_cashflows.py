@@ -139,7 +139,7 @@ def test_step_up_dca_fixed_pct_and_drawdown_boost_tiers() -> None:
     assert sum(result.external_cashflows) == pytest.approx(20_150.0)
 
     # Step-up starts on the 12-month anniversary (2025-01-01).
-    assert flows["2024-01-01"] == pytest.approx(1_000.0)
+    assert flows["2024-01-02"] == pytest.approx(1_000.0)
     assert flows["2024-02-01"] == pytest.approx(1_000.0)
     # Feb 29 TWR drawdown is -35%: only the deepest tier (-20% -> +50%).
     assert flows["2024-03-01"] == pytest.approx(1_500.0)

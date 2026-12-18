@@ -367,7 +367,10 @@ def test_fx_spread_fallback_and_provenance(tmp_path: Path) -> None:
         fx_enabled=True,
         base_currency="USD",
     )
-    assert notice_fb.message == "FX rates used offline fallback constants for uncached pairs."
+    assert notice_fb.message == (
+        "Macro series used bundled offline fallback snapshot. "
+        "FX rates used offline fallback constants for uncached pairs."
+    )
     assert float(m_fb.symbols["0700.HK"].close.iloc[-1]) == pytest.approx(100.0 / 7.80)
 
     # Now cache USDHKD=X and test fx_spread_bps on foreign vs domestic + cash_pool dividend.

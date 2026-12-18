@@ -261,8 +261,8 @@ def test_csv_import_reconstructs_adj_close_from_dividends():
         "Stock Splits",
     ]
     assert frame["Adj Close"].iloc[-1] == pytest.approx(100.0)
-    assert frame["Adj Close"].iloc[1] == pytest.approx(98.0)
-    assert frame["Adj Close"].iloc[0] == pytest.approx(98.0)
+    assert frame["Adj Close"].iloc[1] == pytest.approx(10000.0 / 102.0)
+    assert frame["Adj Close"].iloc[0] == pytest.approx(10000.0 / 102.0)
 
     bytes_frame = parser.parse_csv(content.encode("utf-8"))
     assert bytes_frame["Adj Close"].tolist() == frame["Adj Close"].tolist()

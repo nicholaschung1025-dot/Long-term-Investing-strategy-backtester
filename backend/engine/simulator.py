@@ -616,12 +616,17 @@ class _PortfolioState:
         frames: dict[str, SymbolFrame],
         date: str,
         idx: int,
+        holdings: dict[str, float] | None = None,
     ) -> None:
         config = self.config
         integer = config.share_granularity == "integer"
 
         for symbol in sorted(frames):
-            held = self.shares.get(symbol, 0.0)
+            held = (
+                holdings.get(symbol, 0.0)
+                if holdings is not None
+                else self.shares.get(symbol, 0.0)
+            )
             if held <= 0.0:
                 continue
             frame = frames[symbol]
@@ -642,10 +647,12 @@ class _PortfolioState:
             cash_impact = 0.0
 
             if config.dividend.mode == "drip" and price > 0.0:
-                shares_delta, fee = self._drip_buy(symbol, net, price, integer)
-                if shares_delta <= 0.0:
-                    self.unallocated_cash_pool += net
-                    cash_impact = net
+                shares_delta, fee, leftover = self._drip_buy(
+                    symbol, net, price, integer
+                )
+                if leftover > 1e-12:
+                    self.unallocated_cash_pool += leftover
+                    cash_impact = leftover
             else:
                 cash_payout = net
                 fx_spread_bps = config.friction.fx_spread_bps
@@ -658,7 +665,6 @@ class _PortfolioState:
                 ):
                     fee = net * fx_spread_bps / 10_000.0
                     cash_payout = max(0.0, net - fee)
-                    self.total_fees_slippage += net - cash_payout
                 self.unallocated_cash_pool += cash_payout
                 cash_impact = cash_payout
 
@@ -678,46 +684,46 @@ class _PortfolioState:
 
     def _drip_buy(
         self, symbol: str, net: float, price: float, integer: bool
-    ) -> tuple[float, float]:
-        """Reinvest ``net`` at ``price``; return ``(shares_bought, fee)``."""
+    ) -> tuple[float, float, float]:
+        """Reinvest ``net`` at ``price``; return ``(shares, fee, leftover)``."""
         config = self.config
         if net <= 0.0:
-            return 0.0, 0.0
+            return 0.0, 0.0, 0.0
+
+        extra_bps = self._fx_spread_bps(symbol)
+        fx_fee = net * extra_bps / 10_000.0 if extra_bps > 0.0 else 0.0
+        investable = max(0.0, net - fx_fee)
 
         if config.dividend.drip_commission_free:
-            qty = net / price
+            qty = investable / price
             if integer:
                 qty = math.floor(qty + 1e-9)
             if qty <= 0.0:
-                return 0.0, 0.0
+                return 0.0, fx_fee, investable
             cost = qty * price
             self.shares[symbol] = self.shares.get(symbol, 0.0) + qty
-            leftover = net - cost
-            if leftover > 0.0:
-                self.unallocated_cash_pool += leftover
-            return qty, 0.0
+            leftover = max(0.0, investable - cost)
+            return qty, fx_fee, leftover
 
         slip = config.friction.slippage_bps / 10_000.0
         exec_price = price * (1.0 + slip)
         per_share = exec_price + price * config.friction.commission_bps / 10_000.0
-        available = net - config.friction.commission_flat
+        available = investable - config.friction.commission_flat
         if per_share <= 0.0 or available <= 0.0:
-            return 0.0, 0.0
+            return 0.0, fx_fee, investable
         qty = available / per_share
         if integer:
             qty = math.floor(qty + 1e-9)
         if qty <= 0.0:
-            return 0.0, 0.0
+            return 0.0, fx_fee, investable
 
         _exec_price, gross, commission, fee = _trade_terms(
             config, price, qty, is_buy=True
         )
         cost = qty * exec_price + commission
         self.shares[symbol] = self.shares.get(symbol, 0.0) + qty
-        leftover = net - cost
-        if leftover > 0.0:
-            self.unallocated_cash_pool += leftover
-        return qty, fee
+        leftover = max(0.0, investable - cost)
+        return qty, fx_fee + fee, leftover
 
     # -- DCA & FIRE withdrawals -------------------------------------------
     def execute_dca(
@@ -868,10 +874,16 @@ class _PortfolioState:
             if total_equity > 0.0:
                 slip = config.friction.slippage_bps / 10_000.0
                 comm_bps = config.friction.commission_bps / 10_000.0
+                cash_to_apply = remaining
+                cash_needed = remaining
                 for symbol, market_val in equity_values.items():
+                    if cash_to_apply <= 1e-9:
+                        break
                     raw = prices[symbol]
                     held = self.shares[symbol]
-                    share_needed = remaining * (market_val / total_equity)
+                    share_fraction = 1.0 if integer else (market_val / total_equity)
+                    target_needed = cash_needed if integer else remaining
+                    share_needed = target_needed * share_fraction
                     extra_bps = self._fx_spread_bps(symbol)
                     net_per_share = raw * (1.0 - slip) - raw * comm_bps
                     if extra_bps > 0.0:
@@ -895,6 +907,9 @@ class _PortfolioState:
                     if self.shares[symbol] <= 1e-12:
                         self.shares[symbol] = 0.0
                     self.unallocated_cash_pool += proceeds
+                    applied = min(proceeds, cash_to_apply)
+                    cash_to_apply -= applied
+                    cash_needed = max(0.0, cash_needed - applied)
                     self._record(
                         date=date,
                         event_type="WITHDRAWAL",
@@ -904,7 +919,7 @@ class _PortfolioState:
                         gross=gross,
                         tax=0.0,
                         fee=fee,
-                        cash_impact=-min(proceeds, remaining),
+                        cash_impact=-applied,
                         notes="pro-rata withdrawal sale",
                         count_turnover=True,
                     )
@@ -983,12 +998,21 @@ def run_simulation(
     state.total_contributed = config.initial_capital
     state.strategic_cash = config.initial_capital
 
+    pending_target: dict[str, float] | None = None
+    pending_event: LedgerEventType = "REBALANCE"
+    pending_dca_amount: float = 0.0
+    pending_withdrawal_amount: float = 0.0
+    previous_close_shares: dict[str, float] = {}
+
     # ---- initial target evaluation + execution ---------------------------
-    if config.execution_timing == "same_close":
+    deferred_initial = (
+        config.execution_timing == "next_open" and start == 0
+    )
+    if config.execution_timing == "same_close" or deferred_initial:
         init_eval_idx = start
         init_field: Literal["open", "close"] = "close"
     else:
-        init_eval_idx = max(start - 1, 0)
+        init_eval_idx = start - 1
         init_field = "open"
 
     init_weights, init_active_ids = evaluate_tree_with_trace(
@@ -997,17 +1021,16 @@ def run_simulation(
     last_target_weights = dict(init_weights)
     active_node_ids = list(init_active_ids)
     if config.initial_capital > 0.0:
-        state.execute_rebalance(
-            init_weights,
-            _price_map(market, start, init_field),
-            _date_str(dates, start),
-            "INIT",
-        )
-
-    pending_target: dict[str, float] | None = None
-    pending_event: LedgerEventType = "REBALANCE"
-    pending_dca_amount: float = 0.0
-    pending_withdrawal_amount: float = 0.0
+        if deferred_initial:
+            pending_target = dict(init_weights)
+            pending_event = "INIT"
+        else:
+            state.execute_rebalance(
+                init_weights,
+                _price_map(market, start, init_field),
+                _date_str(dates, start),
+                "INIT",
+            )
 
     result_dates: list[str] = []
     nav_nominal: list[float] = []
@@ -1038,19 +1061,32 @@ def run_simulation(
             config, market, indicator_cache, init_eval_idx, start, start, dates, 0.0
         )
         if config.execution_timing == "next_open" and day0_dca > 0.0:
-            state.execute_dca(
-                day0_dca, last_target_weights, _price_map(market, start, "open"), start_date_str
-            )
-            has_invested = True
-            if day0_boost > 0.0:
-                event_markers.append(
-                    ChartEventMarker(
-                        date=start_date_str,
-                        event_type="DCA_BOOST",
-                        label=f"DCA boost +{day0_boost:.0%}",
-                    )
+            if deferred_initial:
+                if start + 1 < total_days:
+                    pending_dca_amount = day0_dca
+                    if day0_boost > 0.0:
+                        event_markers.append(
+                            ChartEventMarker(
+                                date=_date_str(dates, start + 1),
+                                event_type="DCA_BOOST",
+                                label=f"DCA boost +{day0_boost:.0%}",
+                            )
+                        )
+                day0_open_dca = 0.0
+            else:
+                state.execute_dca(
+                    day0_dca, last_target_weights, _price_map(market, start, "open"), start_date_str
                 )
-            day0_open_dca = day0_dca
+                has_invested = True
+                if day0_boost > 0.0:
+                    event_markers.append(
+                        ChartEventMarker(
+                            date=start_date_str,
+                            event_type="DCA_BOOST",
+                            label=f"DCA boost +{day0_boost:.0%}",
+                        )
+                    )
+                day0_open_dca = day0_dca
         else:
             day0_open_dca = 0.0
     else:
@@ -1069,7 +1105,8 @@ def run_simulation(
         # Step 2 (Open Fill): 執行昨日收盤排程之再平衡／切換與到期 DCA／FIRE 提領，防止前視偏差
         open_prices = _price_map(market, idx, "open")
         nav_open_before_cf = state.nav(open_prices)
-        if pending_target is not None:
+        defer_open_fills = deferred_initial and idx == start
+        if pending_target is not None and not defer_open_fills:
             state.execute_rebalance(
                 pending_target,
                 open_prices,
@@ -1080,7 +1117,7 @@ def run_simulation(
             pending_event = "REBALANCE"
             nav_open_before_cf = state.nav(open_prices)
 
-        if pending_dca_amount > 0.0:
+        if pending_dca_amount > 0.0 and not defer_open_fills:
             deployed = state.execute_dca(
                 pending_dca_amount, last_target_weights, open_prices, date
             )
@@ -1091,7 +1128,7 @@ def run_simulation(
                     depleted_date = None
             pending_dca_amount = 0.0
 
-        if pending_withdrawal_amount > 0.0:
+        if pending_withdrawal_amount > 0.0 and not defer_open_fills:
             paid, shortfall, depleted_now = state.execute_withdrawal(
                 pending_withdrawal_amount, open_prices, date
             )
@@ -1101,8 +1138,13 @@ def run_simulation(
                 depleted_date = date
             pending_withdrawal_amount = 0.0
 
-        # 3. ex-dividend events on today's (post-fill) holdings
-        state.apply_dividends(market.symbols, date, idx)
+        # 3. ex-dividend entitlement belongs to prior-close holders (empty on start day).
+        state.apply_dividends(
+            market.symbols,
+            date,
+            idx,
+            previous_close_shares,
+        )
 
         # Step 4 (Close Signal): 僅使用當日及歷史已收盤資料評估 AST 訊號、偏離閾值與日曆再平衡
         close_prices = _price_map(market, idx, "close")
@@ -1131,7 +1173,7 @@ def run_simulation(
                             )
                         )
 
-        if idx > start:
+        if idx > start or config.execution_timing == "next_open":
             signal_fired = False
 
             if _signal_due(
@@ -1203,7 +1245,7 @@ def run_simulation(
                         last_target_weights,
                         state.shares,
                         close_prices,
-                        state.strategic_cash,
+                        state.strategic_cash + state.unallocated_cash_pool,
                         nav_before_decision,
                         drift,
                     )
@@ -1229,7 +1271,12 @@ def run_simulation(
                     and _is_period_start(idx, start, config.dca.frequency, dates)
                     and _in_date_window(date, config.dca.start_date, config.dca.end_date)
                 ):
-                    port_dd = (twr_level / peak_twr - 1.0) if has_invested and peak_twr > 0.0 else 0.0
+                    if has_invested and previous_nav > 0.0 and peak_twr > 0.0:
+                        today_level = twr_level * (nav_before_decision / previous_nav)
+                        today_peak = max(peak_twr, today_level)
+                        port_dd = today_level / today_peak - 1.0
+                    else:
+                        port_dd = 0.0
                     amt, boost = _compute_dca_amount(
                         config, market, indicator_cache, idx, idx, start, dates, port_dd
                     )
@@ -1318,7 +1365,7 @@ def run_simulation(
                     config, market, indicator_cache, idx, idx + 1, start, dates, port_dd
                 )
                 if amt > 0.0:
-                    pending_dca_amount = amt
+                    pending_dca_amount += amt
                     if boost > 0.0:
                         event_markers.append(
                             ChartEventMarker(
@@ -1361,6 +1408,7 @@ def run_simulation(
                 weights_history[symbol].append(0.0)
 
         previous_nav = nav_nom
+        previous_close_shares = dict(state.shares)
 
     # ---- run-length compress the active node trace -----------------------
     active_node_intervals: list[ActiveNodeInterval] = []
@@ -1399,6 +1447,9 @@ def run_simulation(
         compute_monthly_returns(
             pd.DatetimeIndex(result_dates),
             pd.Series(nav_nominal, index=pd.DatetimeIndex(result_dates), dtype=float),
+            twr_returns=pd.Series(
+                twr_returns, index=pd.DatetimeIndex(result_dates), dtype=float
+            ),
         )
         if result_dates
         else []

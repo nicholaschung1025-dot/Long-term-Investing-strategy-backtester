@@ -57,6 +57,7 @@ from .routes_data import AppContext, get_ctx
 router = APIRouter(prefix="/api/v1", tags=["backtest"])
 
 MAX_SWEEP_JOBS = 32
+_JOB_STORE_LOCK = threading.Lock()
 
 
 class StrategyRunSpec(BaseModel):
@@ -154,7 +155,7 @@ class _JobEntry:
 def _prepare_sweep(
     payload: SweepApiRequest, ctx: AppContext
 ) -> tuple[Any, Callable[[list[str], int], MarketFrame], list[AlignmentNotice]]:
-    offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
+    offline = ctx.offline_only or bool(payload.offline_only)
     try:
         val = validate_strategy_tree(payload.tree)
     except Exception as exc:  # noqa: BLE001
@@ -188,34 +189,49 @@ def _prepare_sweep(
     return val, _loader, captured_notice
 
 
+def _effective_montecarlo_config(payload: MonteCarloApiRequest) -> BacktestConfig:
+    mc = payload.monte_carlo
+    updates: dict[str, Any] = {}
+    if mc.dca is not None:
+        updates["dca"] = mc.dca
+    if mc.withdrawal is not None:
+        updates["withdrawal"] = mc.withdrawal
+    if mc.inflation_mode is not None:
+        updates["inflation_mode"] = mc.inflation_mode
+    if mc.fixed_inflation_rate is not None:
+        updates["fixed_inflation_rate"] = mc.fixed_inflation_rate
+    return payload.config.model_copy(update=updates) if updates else payload.config
+
+
 def _prepare_montecarlo(
     payload: MonteCarloApiRequest, ctx: AppContext
 ) -> tuple[Any, MarketFrame, AlignmentNotice]:
-    offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
+    offline = ctx.offline_only or bool(payload.offline_only)
+    config = _effective_montecarlo_config(payload)
     try:
         val = validate_strategy_tree(payload.tree)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     symbols = set(val.symbols)
-    if payload.config.dca.drawdown_boost_symbol:
-        symbols.add(payload.config.dca.drawdown_boost_symbol)
+    if config.dca.drawdown_boost_symbol:
+        symbols.add(config.dca.drawdown_boost_symbol)
 
     try:
         market, notice = align_market_frame(
             symbols=sorted(symbols),
-            start_date=payload.config.start_date,
-            end_date=payload.config.end_date,
+            start_date=config.start_date,
+            end_date=config.end_date,
             warmup_days=val.max_warmup_days,
-            inflation_mode=payload.config.inflation_mode,
-            fixed_inflation_rate=payload.config.fixed_inflation_rate,
-            cash_yield_mode=payload.config.cash_yield_mode,
+            inflation_mode=config.inflation_mode,
+            fixed_inflation_rate=config.fixed_inflation_rate,
+            cash_yield_mode=config.cash_yield_mode,
             cache_mgr=ctx.cache_mgr,
             offline_only=offline,
             macro_series=val.macro_series,
-            fx_enabled=payload.config.fx_enabled,
-            base_currency=payload.config.base_currency,
-            symbol_currencies=payload.config.symbol_currencies,
+            fx_enabled=config.fx_enabled,
+            base_currency=config.base_currency,
+            symbol_currencies=config.symbol_currencies,
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -228,8 +244,11 @@ def _prepare_montecarlo(
 def _job_store(request: Request, attr: str = "sweep_jobs") -> dict[str, Any]:
     store = getattr(request.app.state, attr, None)
     if store is None:
-        store = {"lock": threading.Lock(), "jobs": OrderedDict()}
-        setattr(request.app.state, attr, store)
+        with _JOB_STORE_LOCK:
+            store = getattr(request.app.state, attr, None)
+            if store is None:
+                store = {"lock": threading.Lock(), "jobs": OrderedDict()}
+                setattr(request.app.state, attr, store)
     return store
 
 
@@ -247,7 +266,7 @@ def _register_job(
                     del jobs[key]
                     break
             else:
-                jobs.popitem(last=False)
+                raise HTTPException(status_code=503, detail="Too many running jobs")
         jobs[job_id] = entry
         snapshot = entry.status.model_copy(deep=True)
     return entry, snapshot
@@ -270,6 +289,8 @@ def _persist_job(
 
 def _resolve_preset(value: str):
     key = value.strip().lower()
+    if key == "preset_60_40":
+        key = "classic-60-40"
     for preset in get_builtin_presets():
         if preset.id.lower() == key or preset.name.lower() == key:
             return preset
@@ -290,16 +311,34 @@ def _build_single_result(
     has_currency_cash = any(
         parse_currency_cash_symbol(s) is not None for s in market.symbols
     )
+    active_from: str | None = None
+    for pos, nav_value in enumerate(sim.nav_nominal):
+        if nav_value > 0.0 or (
+            pos < len(sim.external_cashflows) and abs(sim.external_cashflows[pos]) > 0.0
+        ):
+            if pos > 0:
+                active_from = sim.dates[pos]
+            break
     return SingleStrategyResult(
         name=name,
         metrics=metrics,
         simulation=sim,
         rolling_returns=compute_rolling_returns(
-            twr_series, dates_idx, benchmark_twr_daily=benchmark_twr, active_until=sim.active_until
+            twr_series,
+            dates_idx,
+            benchmark_twr_daily=benchmark_twr,
+            active_until=sim.active_until,
+            active_from=active_from,
         ),
-        calendar_matrix=compute_calendar_matrix(twr_series, dates_idx),
+        calendar_matrix=compute_calendar_matrix(
+            twr_series, dates_idx, active_until=sim.active_until, active_from=active_from
+        ),
         crisis_breakdown=compute_crisis_breakdown(
-            twr_series, dates_idx, benchmark_twr_daily=benchmark_twr
+            twr_series,
+            dates_idx,
+            benchmark_twr_daily=benchmark_twr,
+            active_until=sim.active_until,
+            active_from=active_from,
         ),
         risk_var=compute_risk_var_report(sim, market),
         fx_exposure=(
@@ -314,7 +353,7 @@ def _build_single_result(
 def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunResponse:
     # 1. 解析策略清單、基準標的（benchmark）與共用 BacktestConfig
     ctx = get_ctx(request)
-    offline = ctx.offline_only if payload.offline_only is None else payload.offline_only
+    offline = ctx.offline_only or bool(payload.offline_only)
 
     strategies_spec = list(payload.strategies)
     benchmarks_spec = list(payload.benchmarks)
@@ -333,7 +372,12 @@ def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunRe
                     StrategyRunSpec(name=rec.name, strategy_id=rec.id, tree=rec.tree)
                 )
         if not benchmarks_spec and comp.benchmarks:
-            benchmarks_spec = [BenchmarkSpec.model_validate(b) for b in comp.benchmarks]
+            try:
+                benchmarks_spec = [
+                    BenchmarkSpec.model_validate(b) for b in comp.benchmarks
+                ]
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         if shared_config is None:
             shared_config = BacktestConfig.model_validate(comp.shared_config)
 
@@ -381,7 +425,10 @@ def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunRe
             validated_benchmarks.append((b.label or preset.name, val.tree, b_cfg))
         else:
             sym = b.value.strip().upper()
-            val = validate_strategy_tree({"type": "asset", "symbol": sym})
+            try:
+                val = validate_strategy_tree({"type": "asset", "symbol": sym})
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
             all_symbols.update(val.symbols)
             validated_benchmarks.append((b.label or sym, val.tree, shared_config))
 
@@ -484,8 +531,9 @@ def run_monte_carlo_endpoint(
     # 先執行歷史回測取得真實日報酬與總經對齊序列，再做 Paired Block Bootstrap
     ctx = get_ctx(request)
     val, market, notice = _prepare_montecarlo(payload, ctx)
-    sim = run_simulation(val.tree, payload.config, market)
-    mc = run_monte_carlo(sim, market, payload.config, payload.monte_carlo)
+    config = _effective_montecarlo_config(payload)
+    sim = run_simulation(val.tree, config, market)
+    mc = run_monte_carlo(sim, market, config, payload.monte_carlo)
     return MonteCarloApiResponse(alignment_notice=notice, result=mc)
 
 
@@ -496,6 +544,7 @@ def create_monte_carlo_job(
 ) -> MonteCarloJobStatus:
     ctx = get_ctx(request)
     val, market, notice = _prepare_montecarlo(payload, ctx)
+    config = _effective_montecarlo_config(payload)
     job_id = uuid.uuid4().hex
     job = MonteCarloJobStatus(
         job_id=job_id,
@@ -506,7 +555,12 @@ def create_monte_carlo_job(
     )
     store = _job_store(request, "mc_jobs")
     entry, snapshot = _register_job(store, job_id, job)
-    _persist_job(ctx, "montecarlo", job)
+    try:
+        _persist_job(ctx, "montecarlo", job)
+    except Exception:
+        with store["lock"]:
+            store["jobs"].pop(job_id, None)
+        raise
 
     def _run() -> None:
         last_persisted_pct = [0]
@@ -519,21 +573,20 @@ def create_monte_carlo_job(
                 current.status.completed = completed
                 current.status.total = total_steps
                 pct = (completed * 100 // total_steps) if total_steps > 0 else 100
-                snapshot = None
                 if completed >= total_steps or pct - last_persisted_pct[0] >= 10:
                     last_persisted_pct[0] = pct
-                    snapshot = current.status.model_copy(deep=True)
-            if snapshot is not None:
-                _persist_job(ctx, "montecarlo", snapshot)
+                    _persist_job(
+                        ctx, "montecarlo", current.status.model_copy(deep=True)
+                    )
 
         try:
             if entry.cancel_event.is_set():
                 raise MonteCarloCancelledError()
-            sim = run_simulation(val.tree, payload.config, market)
+            sim = run_simulation(val.tree, config, market)
             result = run_monte_carlo(
                 sim,
                 market,
-                payload.config,
+                config,
                 payload.monte_carlo,
                 on_progress=_on_progress,
                 cancel_event=entry.cancel_event,
@@ -571,7 +624,22 @@ def create_monte_carlo_job(
                         ctx, "montecarlo", current.status.model_copy(deep=True)
                     )
 
-    threading.Thread(target=_run, daemon=True).start()
+    try:
+        threading.Thread(target=_run, daemon=True).start()
+    except Exception:
+        with store["lock"]:
+            store["jobs"].pop(job_id, None)
+        try:
+            _persist_job(
+                ctx,
+                "montecarlo",
+                job.model_copy(
+                    update={"status": "error", "error": "Failed to start job"}
+                ),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        raise
     return snapshot
 
 
@@ -658,7 +726,12 @@ def create_sweep_job(payload: SweepApiRequest, request: Request) -> SweepJobStat
 
     store = _job_store(request)
     entry, snapshot = _register_job(store, job_id, job)
-    _persist_job(ctx, "sweep", job)
+    try:
+        _persist_job(ctx, "sweep", job)
+    except Exception:
+        with store["lock"]:
+            store["jobs"].pop(job_id, None)
+        raise
 
     def _run() -> None:
         last_persisted_pct = [0]
@@ -671,12 +744,9 @@ def create_sweep_job(payload: SweepApiRequest, request: Request) -> SweepJobStat
                 current.status.completed = completed
                 current.status.total = total_cells
                 pct = (completed * 100 // total_cells) if total_cells > 0 else 100
-                snapshot = None
                 if completed >= total_cells or pct - last_persisted_pct[0] >= 10:
                     last_persisted_pct[0] = pct
-                    snapshot = current.status.model_copy(deep=True)
-            if snapshot is not None:
-                _persist_job(ctx, "sweep", snapshot)
+                    _persist_job(ctx, "sweep", current.status.model_copy(deep=True))
 
         try:
             result = run_parameter_sweep(
@@ -715,7 +785,22 @@ def create_sweep_job(payload: SweepApiRequest, request: Request) -> SweepJobStat
                             current.status.alignment_notice = captured_notice[-1]
                     _persist_job(ctx, "sweep", current.status.model_copy(deep=True))
 
-    threading.Thread(target=_run, daemon=True).start()
+    try:
+        threading.Thread(target=_run, daemon=True).start()
+    except Exception:
+        with store["lock"]:
+            store["jobs"].pop(job_id, None)
+        try:
+            _persist_job(
+                ctx,
+                "sweep",
+                job.model_copy(
+                    update={"status": "error", "error": "Failed to start job"}
+                ),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        raise
     return snapshot
 
 

@@ -268,8 +268,8 @@ def test_negative_macro_threshold_switches_risk_off() -> None:
 
     result = run_simulation(tree, _config(dates), market)
 
-    assert result.weights_history["BND"][0] == pytest.approx(1.0)
-    assert result.weights_history["SPY"][0] == pytest.approx(0.0, abs=1e-12)
+    assert result.weights_history["BND"][1] == pytest.approx(1.0)
+    assert result.weights_history["SPY"][1] == pytest.approx(0.0, abs=1e-12)
 
 
 def test_macro_vs_macro_condition() -> None:
@@ -293,8 +293,8 @@ def test_macro_vs_macro_condition() -> None:
 
     result = run_simulation(tree, _config(dates), market)
 
-    assert result.weights_history["BND"][0] == pytest.approx(1.0)
-    assert result.weights_history["SPY"][0] == pytest.approx(0.0, abs=1e-12)
+    assert result.weights_history["BND"][1] == pytest.approx(1.0)
+    assert result.weights_history["SPY"][1] == pytest.approx(0.0, abs=1e-12)
 
 
 def test_macro_window_one_equals_raw_macro() -> None:
@@ -429,9 +429,9 @@ def test_nested_if_else_or_and_combinators() -> None:
 
     result = run_simulation(outer, _config(dates), market)
 
-    assert result.weights_history["BND"][0] == pytest.approx(1.0)
-    assert result.weights_history["SPY"][0] == pytest.approx(0.0, abs=1e-12)
-    assert result.weights_history["GLD"][0] == pytest.approx(0.0, abs=1e-12)
+    assert result.weights_history["BND"][1] == pytest.approx(1.0)
+    assert result.weights_history["SPY"][1] == pytest.approx(0.0, abs=1e-12)
+    assert result.weights_history["GLD"][1] == pytest.approx(0.0, abs=1e-12)
 
 
 def test_filter_rank_count_equals_candidates_with_tied_returns_is_deterministic() -> None:

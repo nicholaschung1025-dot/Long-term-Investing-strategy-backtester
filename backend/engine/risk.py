@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from scipy.stats import norm
 
 from .indicators import CASH_SYMBOL, TRADING_DAYS
+from .metrics import active_window_bounds
 
 if TYPE_CHECKING:
     from .simulator import MarketFrame, SimulationResult
@@ -58,10 +59,11 @@ def _active_end_index(dates: list[str], active_until: str | None) -> int:
 
 
 def _finite_active_returns(sim: SimulationResult) -> np.ndarray:
-    end = min(_active_end_index(sim.dates, sim.active_until), len(sim.twr_daily_returns))
-    if end <= 0:
+    start, last = active_window_bounds(sim)
+    end = min(last + 1, len(sim.twr_daily_returns))
+    if end <= start:
         return np.array([], dtype=float)
-    arr = np.asarray(sim.twr_daily_returns[:end], dtype=float)
+    arr = np.asarray(sim.twr_daily_returns[start:end], dtype=float)
     return arr[np.isfinite(arr)]
 
 
@@ -100,7 +102,9 @@ def compute_portfolio_cov_vol(
     sim: SimulationResult, market: MarketFrame
 ) -> tuple[float, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
     active_twr = _finite_active_returns(sim)
-    active_len = min(_active_end_index(sim.dates, sim.active_until), len(sim.dates))
+    active_start, active_last = active_window_bounds(sim)
+    active_end = min(active_last + 1, len(sim.dates))
+    active_len = max(active_end - active_start, 0)
     if active_len < 2:
         return _fallback_vol(active_twr), None, None, None
 
@@ -111,7 +115,7 @@ def compute_portfolio_cov_vol(
             continue
         if not series:
             continue
-        idx = min(active_len, len(series)) - 1
+        idx = min(active_end, len(series)) - 1
         if idx < 0:
             continue
         try:
@@ -125,7 +129,7 @@ def compute_portfolio_cov_vol(
         return _fallback_vol(active_twr), None, None, None
 
     symbols = sorted(ending_weights)
-    start = max(int(market.effective_start_idx), 0)
+    start = max(int(market.effective_start_idx), 0) + active_start
     returns_list: list[np.ndarray] = []
     for symbol in symbols:
         close = market.symbols[symbol].close

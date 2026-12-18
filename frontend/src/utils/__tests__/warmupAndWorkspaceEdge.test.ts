@@ -89,13 +89,13 @@ describe("estimateTreeWarmupDays - leaf and weight nodes", () => {
     expect(estimateTreeWarmupDays(weight("specified", 100, [asset("SPY")]))).toBe(0);
   });
 
-  it("WeightNode with method 'inverse_vol' uses its own lookback_days", () => {
-    expect(estimateTreeWarmupDays(weight("inverse_vol", 40, [asset("SPY")]))).toBe(40);
+  it("WeightNode with method 'inverse_vol' uses its own lookback_days plus one", () => {
+    expect(estimateTreeWarmupDays(weight("inverse_vol", 40, [asset("SPY")]))).toBe(41);
   });
 
   it("WeightNode 'inverse_vol' takes max of its lookback and child warmups", () => {
     const childWt = weight("inverse_vol", 50, [asset("QQQ")]);
-    expect(estimateTreeWarmupDays(weight("inverse_vol", 40, [childWt, asset("AGG")]))).toBe(50);
+    expect(estimateTreeWarmupDays(weight("inverse_vol", 40, [childWt, asset("AGG")]))).toBe(51);
   });
 
   it("WeightNode 'inverse_vol' with missing lookback_days contributes 0", () => {
@@ -105,16 +105,16 @@ describe("estimateTreeWarmupDays - leaf and weight nodes", () => {
 
 describe("estimateTreeWarmupDays - filter_rank nodes", () => {
   it("uses its window for 'equal' weight_method", () => {
-    expect(estimateTreeWarmupDays(filterRank(126, "equal", 60))).toBe(126);
+    expect(estimateTreeWarmupDays(filterRank(126, "equal", 60))).toBe(127);
   });
 
   it("takes max of window and vol_lookback_days for 'inverse_vol'", () => {
-    expect(estimateTreeWarmupDays(filterRank(126, "inverse_vol", 200))).toBe(200);
-    expect(estimateTreeWarmupDays(filterRank(126, "inverse_vol", 60))).toBe(126);
+    expect(estimateTreeWarmupDays(filterRank(126, "inverse_vol", 200))).toBe(201);
+    expect(estimateTreeWarmupDays(filterRank(126, "inverse_vol", 60))).toBe(127);
   });
 
   it("ignores vol_lookback_days for 'equal' weight_method", () => {
-    expect(estimateTreeWarmupDays(filterRank(30, "equal", 999))).toBe(30);
+    expect(estimateTreeWarmupDays(filterRank(30, "equal", 999))).toBe(31);
   });
 });
 
@@ -125,14 +125,15 @@ describe("estimateTreeWarmupDays - indicator operand defaults via IfElseNode", (
     { name: "bb_upper defaults to 20", left: ind("bb_upper"), expected: 20 },
     { name: "cci defaults to 20", left: ind("cci"), expected: 20 },
     { name: "atr defaults to 14", left: ind("atr"), expected: 14 },
-    { name: "adx defaults to 14", left: ind("adx"), expected: 14 },
-    { name: "rsi defaults to 14", left: ind("rsi"), expected: 14 },
+    { name: "adx defaults to 27", left: ind("adx"), expected: 27 },
+    { name: "stoch_d defaults to 16", left: ind("stoch_d"), expected: 16 },
+    { name: "rsi defaults to 15", left: ind("rsi"), expected: 15 },
     { name: "willr defaults to 14", left: ind("willr"), expected: 14 },
     { name: "macd defaults to 35", left: ind("macd"), expected: 35 },
     { name: "macd with custom window uses the window", left: ind("macd", 10), expected: 10 },
     { name: "drawdown with null window defaults to 0", left: ind("drawdown"), expected: 0 },
     { name: "drawdown with explicit window uses it", left: ind("drawdown", 100), expected: 100 },
-    { name: "weekly timeframe multiplies default warmup by 5", left: ind("rsi", null, "weekly"), expected: 70 },
+    { name: "weekly timeframe multiplies default warmup by 5", left: ind("rsi", null, "weekly"), expected: 75 },
     { name: "weekly timeframe multiplies explicit window by 5", left: ind("sma", 200, "weekly"), expected: 1000 },
   ];
 
@@ -172,7 +173,13 @@ describe("estimateTreeWarmupDays - deeply nested tree", () => {
       then_branch: wt,
       else_branch: asset("IEF"),
     };
-    expect(estimateTreeWarmupDays(tree)).toBe(300);
+    expect(estimateTreeWarmupDays(tree)).toBe(301);
+  });
+});
+
+describe("estimateTreeWarmupDays - matches backend extra-bar contract", () => {
+  it("GEM-like filter_rank window 252 cum_return estimates 253", () => {
+    expect(estimateTreeWarmupDays(filterRank(252, "equal", 63))).toBe(253);
   });
 });
 

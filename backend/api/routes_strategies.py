@@ -15,6 +15,7 @@ from backend.engine.ast import (
 )
 from backend.storage.db import ComparisonSetRecord, StrategyRecord
 
+from .routes_backtest import BenchmarkSpec
 from .routes_data import get_ctx
 
 router = APIRouter(prefix="/api/v1", tags=["strategies"])
@@ -43,14 +44,14 @@ class ValidateTreeRequest(BaseModel):
 class ComparisonSetCreateRequest(BaseModel):
     name: str = Field(min_length=1)
     strategy_ids: list[str] = Field(min_length=1, max_length=4)
-    benchmarks: list[dict[str, Any]] = Field(default_factory=list, max_length=2)
+    benchmarks: list[BenchmarkSpec] = Field(default_factory=list, max_length=2)
     shared_config: dict[str, Any]
 
 
 class ComparisonSetUpdateRequest(BaseModel):
     name: str | None = None
     strategy_ids: list[str] | None = Field(default=None, min_length=1, max_length=4)
-    benchmarks: list[dict[str, Any]] | None = Field(default=None, max_length=2)
+    benchmarks: list[BenchmarkSpec] | None = Field(default=None, max_length=2)
     shared_config: dict[str, Any] | None = None
 
 
@@ -140,7 +141,7 @@ def create_comparison_set(
         return get_ctx(request).db.create_comparison_set(
             name=payload.name,
             strategy_ids=payload.strategy_ids,
-            benchmarks=payload.benchmarks,
+            benchmarks=[b.model_dump(exclude_none=True) for b in payload.benchmarks],
             shared_config=payload.shared_config,
         )
     except Exception as exc:  # noqa: BLE001
@@ -164,7 +165,11 @@ def update_comparison_set(
             set_id,
             name=payload.name,
             strategy_ids=payload.strategy_ids,
-            benchmarks=payload.benchmarks,
+            benchmarks=(
+                [b.model_dump(exclude_none=True) for b in payload.benchmarks]
+                if payload.benchmarks is not None
+                else None
+            ),
             shared_config=payload.shared_config,
         )
     except Exception as exc:  # noqa: BLE001

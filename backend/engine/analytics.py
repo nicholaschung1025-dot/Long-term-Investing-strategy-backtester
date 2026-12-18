@@ -55,17 +55,32 @@ class CrisisStats(BaseModel):
     excess_return: float | None = None
 
 
-def _slice_active(
-    twr_daily: pd.Series, dates: pd.DatetimeIndex, active_until: str | None
+def _slice_window(
+    series: pd.Series,
+    idx: pd.DatetimeIndex,
+    active_until: str | None,
+    active_from: str | None = None,
 ) -> tuple[pd.Series, pd.DatetimeIndex]:
-    idx = pd.DatetimeIndex(dates)
-    series = pd.Series(twr_daily.to_numpy(dtype=float), index=idx)
+    if active_from is not None:
+        mask = idx >= pd.Timestamp(active_from)
+        series = series.loc[mask]
+        idx = idx[mask]
     if active_until is not None:
-        cutoff = pd.Timestamp(active_until)
-        mask = idx <= cutoff
+        mask = idx <= pd.Timestamp(active_until)
         series = series.loc[mask]
         idx = idx[mask]
     return series, idx
+
+
+def _slice_active(
+    twr_daily: pd.Series,
+    dates: pd.DatetimeIndex,
+    active_until: str | None,
+    active_from: str | None = None,
+) -> tuple[pd.Series, pd.DatetimeIndex]:
+    idx = pd.DatetimeIndex(dates)
+    series = pd.Series(twr_daily.to_numpy(dtype=float), index=idx)
+    return _slice_window(series, idx, active_until, active_from)
 
 
 def _rolling_annualized(series: pd.Series, window_days: int, years: int) -> np.ndarray:
@@ -81,9 +96,10 @@ def compute_rolling_returns(
     dates: pd.DatetimeIndex,
     benchmark_twr_daily: pd.Series | None = None,
     active_until: str | None = None,
+    active_from: str | None = None,
 ) -> dict[str, RollingWindowStats | Literal["insufficient_history"]]:
     # 計算 1Y / 3Y / 5Y / 10Y 滾動年化 TWR 分位數，資料長度不足時回傳 "insufficient_history"
-    series, idx = _slice_active(twr_daily, dates, active_until)
+    series, idx = _slice_active(twr_daily, dates, active_until, active_from)
     bench_series: pd.Series | None = None
     if benchmark_twr_daily is not None:
         bench_series = pd.Series(
@@ -115,12 +131,18 @@ def compute_rolling_returns(
 
 
 def compute_calendar_matrix(
-    twr_daily: pd.Series, dates: pd.DatetimeIndex
+    twr_daily: pd.Series,
+    dates: pd.DatetimeIndex,
+    active_until: str | None = None,
+    active_from: str | None = None,
 ) -> list[CalendarYearRow]:
     if len(dates) == 0:
         return []
     idx = pd.DatetimeIndex(dates)
     series = pd.Series(twr_daily.to_numpy(dtype=float), index=idx)
+    series, idx = _slice_window(series, idx, active_until, active_from)
+    if len(idx) == 0:
+        return []
     monthly = (1.0 + series).groupby([idx.year, idx.month]).prod() - 1.0
     yearly = (1.0 + series).groupby(idx.year).prod() - 1.0
 
@@ -144,6 +166,8 @@ def compute_crisis_breakdown(
     twr_daily: pd.Series,
     dates: pd.DatetimeIndex,
     benchmark_twr_daily: pd.Series | None = None,
+    active_until: str | None = None,
+    active_from: str | None = None,
 ) -> list[CrisisStats]:
     # 針對四大歷史危機區間（Dot-Com / GFC / COVID / 2022 升息熊市）統計區間報酬、回撤與創新高天數
     if len(dates) == 0:
@@ -155,6 +179,11 @@ def compute_crisis_breakdown(
         bench_series = pd.Series(
             benchmark_twr_daily.to_numpy(dtype=float), index=idx
         )
+    series, idx = _slice_window(series, idx, active_until, active_from)
+    if len(idx) == 0:
+        return []
+    if bench_series is not None:
+        bench_series = bench_series.reindex(idx)
 
     cum_full = (1.0 + series).cumprod()
     results: list[CrisisStats] = []
@@ -171,20 +200,23 @@ def compute_crisis_breakdown(
         total_ret = float((1.0 + sub).prod() - 1.0)
 
         sub_cum = (1.0 + sub).cumprod()
-        sub_peaks = sub_cum.cummax()
+        sub_peaks = sub_cum.cummax().clip(lower=1.0)
         sub_dd = sub_cum / sub_peaks - 1.0
         mdd = float(sub_dd.min())
 
-        # Recovery days after crisis trough relative to full series peak entering crisis
-        crisis_start_pos = int(np.where(mask)[0][0])
-        entry_peak = float(cum_full.iloc[: crisis_start_pos + 1].max())
+        # Recovery: from the trough back to the highest peak reached before the trough
+        # (including pre-crisis history and any new highs inside the crisis window).
         trough_date = sub_dd.idxmin()
         trough_pos = int(idx.get_loc(trough_date))
         recovery_days: int | None = None
-        for pos in range(trough_pos + 1, len(cum_full)):
-            if float(cum_full.iloc[pos]) >= entry_peak - 1e-12:
-                recovery_days = pos - trough_pos
-                break
+        if mdd < -1e-12:
+            recovery_target = max(
+                1.0, float(cum_full.iloc[: trough_pos + 1].max())
+            )
+            for pos in range(trough_pos + 1, len(cum_full)):
+                if float(cum_full.iloc[pos]) >= recovery_target - 1e-12:
+                    recovery_days = pos - trough_pos
+                    break
 
         bench_ret: float | None = None
         excess_ret: float | None = None

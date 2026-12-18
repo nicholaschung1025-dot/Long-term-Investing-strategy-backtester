@@ -55,9 +55,11 @@ export const LibraryDataPage: React.FC<LibraryDataPageProps> = ({
   const [csvFile, setCsvFile] = useState<File | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
   // Aceternity-style shared hover highlights (one per card grid).
   const [hoveredPresetId, setHoveredPresetId] = useState<string | null>(null);
   const [hoveredSavedId, setHoveredSavedId] = useState<string | null>(null);
+  const customSavedStrategies = savedStrategies.filter((s) => !s.is_preset);
 
   const handleRefresh = async () => {
     const syms = refreshSymbols
@@ -87,19 +89,29 @@ export const LibraryDataPage: React.FC<LibraryDataPageProps> = ({
     }
   };
 
-  const handleCsvUpload = async () => {
-    if (!csvSymbol.trim() || !csvFile) return;
+  const runAction = async (fn: () => Promise<void>) => {
+    if (actionBusy) return;
+    setActionBusy(true);
     setError(null);
     setMessage(null);
     try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Action failed");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleCsvUpload = async () => {
+    if (!csvSymbol.trim() || !csvFile) return;
+    await runAction(async () => {
       const meta = await api.importCsv(csvSymbol, csvFile);
       setMessage(`Imported CSV for ${meta.symbol} (${meta.row_count} rows, ${meta.first_date} → ${meta.last_date}).`);
       setCsvSymbol("");
       setCsvFile(null);
       await onRefreshAll();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "CSV upload failed");
-    }
+    });
   };
 
   return (
@@ -170,7 +182,7 @@ export const LibraryDataPage: React.FC<LibraryDataPageProps> = ({
           <button
             type="button"
             className="btn btn-sm"
-            disabled={!csvSymbol.trim() || !csvFile}
+            disabled={!csvSymbol.trim() || !csvFile || actionBusy}
             onClick={handleCsvUpload}
           >
             <Upload size={12} /> Import CSV
@@ -215,10 +227,13 @@ export const LibraryDataPage: React.FC<LibraryDataPageProps> = ({
                       <button
                         type="button"
                         className="btn btn-sm"
-                        onClick={async () => {
-                          await api.deleteCsvOverride(t.symbol);
-                          await onRefreshAll();
-                        }}
+                        disabled={actionBusy}
+                        onClick={() =>
+                          void runAction(async () => {
+                            await api.deleteCsvOverride(t.symbol);
+                            await onRefreshAll();
+                          })
+                        }
                       >
                         <Trash2 size={11} /> Remove Override
                       </button>
@@ -267,15 +282,15 @@ export const LibraryDataPage: React.FC<LibraryDataPageProps> = ({
 
         <div className="hairline-panel" style={{ padding: 14 }}>
           <div className="section-kicker" style={{ marginBottom: 10 }}>
-            Saved Custom Strategies ({savedStrategies.length})
+            Saved Custom Strategies ({customSavedStrategies.length})
           </div>
-          {savedStrategies.length === 0 ? (
+          {customSavedStrategies.length === 0 ? (
             <div style={{ color: "var(--text-muted)", fontSize: 12.5 }}>
               Click <b>Save</b> in the Workbench to store custom strategies in SQLite.
             </div>
           ) : (
             <div className="animated-list-scroll" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {savedStrategies.map((s, idx) => (
+              {customSavedStrategies.map((s, idx) => (
                 <motion.div
                   key={s.id}
                   initial={{ opacity: 0, y: 6 }}
@@ -305,10 +320,13 @@ export const LibraryDataPage: React.FC<LibraryDataPageProps> = ({
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
-                        onClick={async () => {
-                          await api.deleteStrategy(s.id);
-                          await onRefreshAll();
-                        }}
+                        disabled={actionBusy}
+                        onClick={() =>
+                          void runAction(async () => {
+                            await api.deleteStrategy(s.id);
+                            await onRefreshAll();
+                          })
+                        }
                       >
                         <Trash2 size={12} />
                       </button>
@@ -403,10 +421,13 @@ export const LibraryDataPage: React.FC<LibraryDataPageProps> = ({
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"
-                          onClick={async () => {
-                            await api.deleteRun(r.id);
-                            await onRefreshAll();
-                          }}
+                          disabled={actionBusy}
+                          onClick={() =>
+                            void runAction(async () => {
+                              await api.deleteRun(r.id);
+                              await onRefreshAll();
+                            })
+                          }
                         >
                           <Trash2 size={12} />
                         </button>

@@ -8,6 +8,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -44,6 +45,30 @@ _SECURITY_HEADERS = {
 def sanitize_log_path(path: str) -> str:
     """Strip query string and fragment so sensitive params never reach logs."""
     return path.split("?", 1)[0].split("#", 1)[0]
+
+
+def _origin_allowed(request: Request) -> bool:
+    origin = request.headers.get("origin")
+    if origin is None:
+        return request.headers.get("sec-fetch-site", "").lower() != "cross-site"
+    try:
+        parsed = urlparse(origin)
+        if parsed.scheme not in ("http", "https"):
+            return False
+        origin_port = parsed.port or (80 if parsed.scheme == "http" else 443)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host in ("localhost", "127.0.0.1", "::1", "testserver"):
+        return True
+    request_scheme = request.url.scheme.lower()
+    request_port = request.url.port or (80 if request_scheme == "http" else 443)
+    return (
+        bool(host)
+        and parsed.scheme == request_scheme
+        and host == (request.url.hostname or "").lower()
+        and origin_port == request_port
+    )
 
 
 class SlidingWindowRateLimiter:
@@ -112,8 +137,15 @@ def create_app(
 
     @app.middleware("http")
     async def security_and_rate_limit(request: Request, call_next):
-        if (
+        unsafe_method = request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        if unsafe_method and not _origin_allowed(request):
+            response = JSONResponse(
+                status_code=403,
+                content={"detail": "Cross-origin request rejected"},
+            )
+        elif (
             limiter is not None
+            and not request.app.state.ctx.offline_only
             and request.method == "POST"
             and sanitize_log_path(request.url.path) == "/api/v1/data/refresh"
         ):
@@ -155,13 +187,20 @@ def create_app(
         if assets_dir.exists():
             app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
 
+        dist_root = dist.resolve()
+
         @app.get("/{full_path:path}", include_in_schema=False)
         def serve_spa(full_path: str):
             if full_path.startswith("api/"):
                 raise HTTPException(status_code=404, detail="API endpoint not found")
-            candidate = dist / full_path
-            if full_path and candidate.is_file():
-                return FileResponse(candidate)
-            return FileResponse(dist / "index.html")
+            if full_path:
+                try:
+                    candidate = (dist_root / full_path).resolve()
+                    serve = candidate.is_relative_to(dist_root) and candidate.is_file()
+                except (OSError, ValueError):
+                    serve = False
+                if serve:
+                    return FileResponse(candidate)
+            return FileResponse(dist_root / "index.html")
 
     return app

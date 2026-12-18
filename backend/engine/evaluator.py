@@ -108,17 +108,25 @@ def _synthetic_returns(
 
 def _annualized_vol(returns: pd.Series) -> float:
     if len(returns) < 2:
-        return 0.0
+        return math.inf
     vol = float(returns.std(ddof=1) * math.sqrt(TRADING_DAYS))
-    return vol if math.isfinite(vol) else 0.0
+    return vol if math.isfinite(vol) else math.inf
 
 
 def _inverse_vol_shares(vols: list[float]) -> list[float]:
     """Inverse-volatility weights, falling back to equal when every vol is flat."""
-    if all(vol <= _VOL_FLAT for vol in vols):
+    if not vols:
+        return []
+    if all(vol <= _VOL_FLAT for vol in vols) or not any(
+        math.isfinite(vol) for vol in vols
+    ):
         return [1.0 / len(vols)] * len(vols)
-    inverse = [1.0 / max(vol, _VOL_FLOOR) for vol in vols]
+    inverse = [
+        1.0 / max(vol, _VOL_FLOOR) if math.isfinite(vol) else 0.0 for vol in vols
+    ]
     total = math.fsum(inverse)
+    if total <= 0.0 or not math.isfinite(total):
+        return [1.0 / len(vols)] * len(vols)
     return [value / total for value in inverse]
 
 
@@ -190,8 +198,15 @@ def _eval_weight_node(
         return merged, _prepend(node.id, ids)
 
     if node.method == "specified":
+        weights = node.weights
+        if weights is None or len(weights) != len(node.children):
+            raise ValueError("specified weight node requires matching weights")
+        if any(not math.isfinite(weight) or weight < 0.0 for weight in weights):
+            raise ValueError("specified weights must be finite and >= 0")
+        if math.fsum(weights) > 1.0 + 1e-6:
+            raise ValueError("specified weights sum must not exceed 1.0")
         used = 0.0
-        for child, weight in zip(node.children, node.weights or []):
+        for child, weight in zip(node.children, weights):
             if weight == 0.0:
                 continue
             child_weights, child_ids = _eval_node(

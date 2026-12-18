@@ -206,8 +206,11 @@ export const EChartBox: React.FC<EChartBoxProps> = ({
     };
 
     const handleBrushSelected = (params: unknown) => {
-      const p = params as { batch?: { areas?: { coordRange?: [number, number] }[] }[] };
-      const area = p?.batch?.[0]?.areas?.[0];
+      const p = params as {
+        areas?: { coordRange?: [number, number] }[];
+        batch?: { areas?: { coordRange?: [number, number] }[] }[];
+      };
+      const area = p?.areas?.[0] ?? p?.batch?.[0]?.areas?.[0];
       if (area?.coordRange) {
         const s = Math.max(0, Math.round(area.coordRange[0]));
         const e = Math.max(s, Math.round(area.coordRange[1]));

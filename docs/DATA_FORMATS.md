@@ -7,9 +7,10 @@ This document describes the v1 data contracts for user-supplied CSV imports, ver
 Uploaded via `POST /api/v1/data/import-csv` as multipart form fields `symbol` and `file`.
 
 - **Encoding:** UTF-8 with or without BOM (decoded as `utf-8-sig`; a leading `\ufeff` is stripped).
+- **Upload limit:** 10 MiB (`10 * 1024 * 1024` bytes); larger uploads return HTTP `413`.
 - **Required columns (case-insensitive, outer whitespace trimmed):**
   - `Date` — parseable date/timestamp.
-  - `Close` — numeric closing price.
+  - `Close` — numeric closing price; must be finite and `> 0`.
 - **Optional columns (case-insensitive):**
   - `Open`, `High`, `Low`
   - `Adj Close` (also accepts `adj_close`, `adjusted close`)
@@ -17,13 +18,20 @@ Uploaded via `POST /api/v1/data/import-csv` as multipart form fields `symbol` an
   - `Dividends` (also accepts `dividend`)
   - `Stock Splits` (also accepts `splits`, `split`)
 - **Parsing and normalization:**
-  - Rows with invalid `Date` or non-numeric/missing `Close` are dropped; if no usable rows remain, the import fails.
+  - Rows with invalid `Date` or missing/non-numeric `Close` are dropped; if no usable rows remain, the import fails with HTTP `422`.
+  - Every remaining `Close` must be finite and positive; non-finite (`inf`) or non-positive (`<= 0`) values reject the import with HTTP `422`.
   - Dates are normalized to a tz-naive `DatetimeIndex` named `Date`, sorted ascending; duplicate dates keep the last occurrence.
+  - Optional numeric columns (`Open`, `High`, `Low`, `Adj Close`, `Volume`, `Dividends`, `Stock Splits`) must be blank or valid numbers; non-empty malformed values reject the import with HTTP `422`.
   - Missing `Open`, `High`, `Low` values (or columns) are filled from `Close`.
   - Missing `Volume`, `Dividends`, and `Stock Splits` values (or columns) are filled with `0.0`.
   - If `Adj Close` is entirely absent/empty, it is reconstructed backward from `Close`, `Dividends`, and `Stock Splits` as a total-return adjusted series. Otherwise missing `Adj Close` values are filled from `Close`.
   - The normalized frame is float-typed with columns `Open, High, Low, Close, Adj Close, Volume, Dividends, Stock Splits`.
+  - Symbol names are validated against the cache symbol allowlist (trimmed uppercase ticker, no path separators/`..`/NUL, no Windows reserved device names, at most 32 chars, at least one alphanumeric); invalid symbols return HTTP `422`.
   - A successful CSV import locks the symbol with `source="csv"` so automatic refresh skips it until the CSV override is reset.
+- **Offline-mode data endpoints:**
+  - `POST /api/v1/data/refresh` returns HTTP `409` when the server is offline-only (before rate limiting; no provider call).
+  - `DELETE /api/v1/data/tickers/{symbol}/csv` returns HTTP `409` when the server is offline-only (no provider call).
+  - CSV upload (`POST /api/v1/data/import-csv`) remains available offline.
 
 ## 2. Versioned Ledger CSV Export
 
@@ -79,6 +87,10 @@ Returned by `POST /api/v1/backtest/run` (also stored as `result` in run snapshot
 
 Returned by `GET /api/v1/runs/{run_id}`; `GET /api/v1/runs` returns `list[RunSummaryRecord]` (without `request`/`result`).
 
+- Saved snapshots whose gzip JSON blob is missing, corrupt, or larger than 64 MiB decompressed are hidden from `GET /api/v1/runs`; `GET /api/v1/runs/{run_id}` and `GET /api/v1/runs/{run_id}/export` return HTTP `404`.
+- Saving a new snapshot whose decompressed JSON exceeds 64 MiB raises a validation error before the blob is written or snapshot pruning runs, so older valid snapshots are not evicted.
+- `DELETE /api/v1/runs/{run_id}` returns `{"deleted": true}` after removing the row and blob; deleting a snapshot with a missing blob returns HTTP `404` and removes the stale row.
+
 | Field | Type |
 |---|---|
 | `id` | `string` |
@@ -99,7 +111,7 @@ Returned by `POST /api/v1/backtest/sweep/jobs` and `GET /api/v1/backtest/sweep/j
 | Field | Type | Notes |
 |---|---|---|
 | `job_id` | `string` | Background sweep job identifier |
-| `status` | `"running" \| "done" \| "error"` | Current job state |
+| `status` | `"running" \| "done" \| "error" \| "cancelled"` | Current job state |
 | `completed` | `int` | Completed sweep grid cells |
 | `total` | `int` | Total sweep grid cells |
 | `alignment_notice` | `AlignmentNotice \| null` | Alignment metadata including `data_fingerprint` and `symbol_provenance` |
@@ -108,6 +120,12 @@ Returned by `POST /api/v1/backtest/sweep/jobs` and `GET /api/v1/backtest/sweep/j
 
 - `POST /api/v1/backtest/sweep/jobs` accepts a `SweepApiRequest`, runs preflight alignment, starts a background sweep job, and returns the initial `SweepJobStatus` (`status="running"`).
 - `GET /api/v1/backtest/sweep/jobs/{job_id}` polls the job and returns its latest `SweepJobStatus`; `404` when the job is unknown or evicted.
+- `POST /api/v1/backtest/sweep/jobs/{job_id}/cancel` requests cancellation and returns `status="cancelled"` (or the persisted terminal status after a restart); `404` when unknown.
+- Each job type retains at most 32 running jobs; creating another while all 32 are running returns HTTP `503`. Restarting the server marks persisted `running` jobs as `error` ("Server restarted while job was running").
+
+### `MonteCarloJobStatus`
+
+Returned by `POST /api/v1/backtest/montecarlo/jobs` (alias `/backtest/monte-carlo/jobs`) and `GET /api/v1/backtest/montecarlo/jobs/{job_id}`. Same fields as `SweepJobStatus`, with `result` typed as `MonteCarloResult | null`. Its `status` also supports `"cancelled"`; unknown jobs return `404`, and the same 32-running-job cap (`503`) applies.
 
 ### `SingleStrategyResult`
 

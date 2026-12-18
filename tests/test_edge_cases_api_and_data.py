@@ -314,7 +314,7 @@ def test_csv_import_boundary_inputs(tmp_path: Path) -> None:
     assert df["Dividends"].to_list() == pytest.approx([0.0, 0.5, 0.0, 0.0])
     assert df["Stock Splits"].to_list() == pytest.approx([0.0, 0.0, 0.0, 2.0])
     assert df["Adj Close"].to_list() == pytest.approx(
-        [48.75, 50.5, 52.5, 110.0], rel=0.0, abs=1e-9
+        [50.5 * 98.0 / 101.5, 50.5, 52.5, 110.0], rel=0.0, abs=1e-9
     )
 
 

@@ -15,7 +15,7 @@ import { LedgerTable } from "../components/LedgerTable";
 import { RollingCrisisView } from "../components/RollingCrisisView";
 import { RiskFxPanel } from "../components/RiskFxPanel";
 import { StatefulButton } from "../components/StatefulButton";
-import { StrategyTreeEditor } from "../components/StrategyTreeEditor";
+import { StrategyTreeEditor, ensureNodeIds } from "../components/StrategyTreeEditor";
 import { AllocationChart } from "../components/charts/AllocationChart";
 import { EquityDrawdownChart } from "../components/charts/EquityDrawdownChart";
 import { MonthlyReturnHeatmap } from "../components/charts/MonthlyReturnHeatmap";
@@ -46,7 +46,7 @@ type ResultSubTab = "equity" | "allocation" | "rolling" | "risk" | "ledger";
 const QUICK_BENCHMARKS: { id: string; spec: BenchmarkSpec; label: string }[] = [
   { id: "SPY", spec: { kind: "ticker", value: "SPY", label: "SPY" }, label: "SPY" },
   { id: "QQQ", spec: { kind: "ticker", value: "QQQ", label: "QQQ" }, label: "QQQ" },
-  { id: "60_40", spec: { kind: "preset", value: "preset_60_40", label: "60/40" }, label: "60/40" },
+  { id: "60_40", spec: { kind: "preset", value: "classic-60-40", label: "60/40" }, label: "60/40" },
 ];
 
 export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
@@ -135,9 +135,10 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
     try {
       const text = await file.text();
       const parsed = parseStrategyJson(text);
-      await api.validateStrategy(parsed.tree);
+      const validated = await api.validateStrategy(parsed.tree);
+      const importedTree = ensureNodeIds(validated.tree ?? parsed.tree);
       onStrategyNameChange(parsed.name);
-      onTreeChange(parsed.tree);
+      onTreeChange(importedTree);
       if (parsed.config) onConfigChange(parsed.config);
       setJsonNotice(`Imported "${file.name}".`);
     } catch (err) {
@@ -584,6 +585,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                   crises={primary.crisis_breakdown}
                   focusRange={focusRange}
                   onFocusRange={setFocusRange}
+                  currency={displayCurrency}
                 />
                 {hasHeatmapData && (
                   <div style={{ padding: "0 14px 14px" }}>

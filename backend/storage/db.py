@@ -7,6 +7,7 @@ import json
 import sqlite3
 import threading
 import uuid
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -18,8 +19,23 @@ from backend.engine.ast import get_builtin_presets, validate_strategy_tree
 from backend.engine.config import BacktestConfig
 
 
+MAX_RUN_BLOB_BYTES = 64 * 1024 * 1024
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _read_run_blob(blob_path: Path) -> dict[str, Any] | None:
+    try:
+        with gzip.open(blob_path, "rb") as handle:
+            raw = handle.read(MAX_RUN_BLOB_BYTES + 1)
+        if len(raw) > MAX_RUN_BLOB_BYTES:
+            return None
+        payload = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, EOFError, zlib.error, RecursionError):
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 class StrategyRecord(BaseModel):
@@ -73,6 +89,8 @@ class Database:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.runs_dir.mkdir(parents=True, exist_ok=True)
         self._jobs_lock = threading.Lock()
+        self._blob_lock = threading.Lock()
+        self._blob_cache: dict[str, tuple[int, int, bool]] = {}
         self._init_schema()
         self.seed_presets()
 
@@ -413,41 +431,62 @@ class Database:
         run_id = str(uuid.uuid4())
         now = _now_iso()
         blob_path = self.runs_dir / f"{run_id}.json.gz"
-        blob_bytes = gzip.compress(json.dumps(full_result_dict).encode("utf-8"))
+        raw_blob = json.dumps(full_result_dict).encode("utf-8")
+        if len(raw_blob) > MAX_RUN_BLOB_BYTES:
+            raise ValueError(
+                f"Run snapshot exceeds {MAX_RUN_BLOB_BYTES} decompressed bytes"
+            )
+        blob_bytes = gzip.compress(raw_blob)
         blob_path.write_bytes(blob_bytes)
 
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO backtest_runs
-                (id, run_type, strategy_id, title, request_json, summary_json, result_blob_path, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    run_id,
-                    run_type,
-                    strategy_id,
-                    title,
-                    json.dumps(request_dict),
-                    json.dumps(summary_dict),
-                    str(blob_path),
-                    now,
-                ),
-            )
-            if max_snapshots > 0:
-                stale_rows = conn.execute(
+        stale_paths: list[Path] = []
+        try:
+            with self._connect() as conn:
+                conn.execute(
                     """
-                    SELECT id, result_blob_path FROM backtest_runs
-                    ORDER BY created_at DESC, rowid DESC
-                    LIMIT -1 OFFSET ?
+                    INSERT INTO backtest_runs
+                    (id, run_type, strategy_id, title, request_json, summary_json, result_blob_path, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (max_snapshots,),
-                ).fetchall()
-                for stale in stale_rows:
-                    conn.execute("DELETE FROM backtest_runs WHERE id = ?", (stale["id"],))
-                    stale_path_str = stale["result_blob_path"]
-                    if stale_path_str:
-                        Path(stale_path_str).unlink(missing_ok=True)
+                    (
+                        run_id,
+                        run_type,
+                        strategy_id,
+                        title,
+                        json.dumps(request_dict),
+                        json.dumps(summary_dict),
+                        str(blob_path),
+                        now,
+                    ),
+                )
+                if max_snapshots > 0:
+                    stale_rows = conn.execute(
+                        """
+                        SELECT id, result_blob_path FROM backtest_runs
+                        ORDER BY created_at DESC, rowid DESC
+                        LIMIT -1 OFFSET ?
+                        """,
+                        (max_snapshots,),
+                    ).fetchall()
+                    for stale in stale_rows:
+                        conn.execute("DELETE FROM backtest_runs WHERE id = ?", (stale["id"],))
+                        stale_path_str = stale["result_blob_path"]
+                        if stale_path_str:
+                            stale_paths.append(Path(stale_path_str))
+        except Exception:
+            try:
+                blob_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._forget_blob_cache(blob_path)
+            raise
+        for stale_path in stale_paths:
+            try:
+                stale_path.unlink(missing_ok=True)
+            except OSError:
+                continue
+            self._forget_blob_cache(stale_path)
+        self._remember_blob_cache(blob_path)
         return RunSummaryRecord(
             id=run_id,
             run_type=run_type,
@@ -457,24 +496,62 @@ class Database:
             created_at=now,
         )
 
+    def _forget_blob_cache(self, blob_path: Path | str) -> None:
+        with self._blob_lock:
+            self._blob_cache.pop(str(blob_path), None)
+
+    def _remember_blob_cache(self, blob_path: Path, *, valid: bool = True) -> None:
+        try:
+            stat = blob_path.stat()
+        except OSError:
+            self._forget_blob_cache(blob_path)
+            return
+        with self._blob_lock:
+            self._blob_cache[str(blob_path)] = (stat.st_size, stat.st_mtime_ns, valid)
+
+    def _blob_valid(self, blob_path: Path) -> bool:
+        try:
+            stat = blob_path.stat()
+        except OSError:
+            self._forget_blob_cache(blob_path)
+            return False
+        key = str(blob_path)
+        signature = (stat.st_size, stat.st_mtime_ns)
+        with self._blob_lock:
+            cached = self._blob_cache.get(key)
+        if cached is not None and cached[:2] == signature:
+            return cached[2]
+        valid = _read_run_blob(blob_path) is not None
+        with self._blob_lock:
+            self._blob_cache[key] = (signature[0], signature[1], valid)
+        return valid
+
     def list_runs(self, limit: int = 50) -> list[RunSummaryRecord]:
+        if limit <= 0:
+            return []
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, run_type, strategy_id, title, summary_json, created_at "
-                "FROM backtest_runs ORDER BY created_at DESC LIMIT ?",
-                (limit,),
+                "SELECT id, run_type, strategy_id, title, summary_json, created_at, result_blob_path "
+                "FROM backtest_runs ORDER BY created_at DESC, rowid DESC"
             ).fetchall()
-        return [
-            RunSummaryRecord(
-                id=row["id"],
-                run_type=row["run_type"],
-                strategy_id=row["strategy_id"],
-                title=row["title"],
-                summary=json.loads(row["summary_json"]),
-                created_at=row["created_at"],
+        records: list[RunSummaryRecord] = []
+        for row in rows:
+            blob_path_str = row["result_blob_path"]
+            if blob_path_str and not self._blob_valid(Path(blob_path_str)):
+                continue
+            records.append(
+                RunSummaryRecord(
+                    id=row["id"],
+                    run_type=row["run_type"],
+                    strategy_id=row["strategy_id"],
+                    title=row["title"],
+                    summary=json.loads(row["summary_json"]),
+                    created_at=row["created_at"],
+                )
             )
-            for row in rows
-        ]
+            if len(records) >= limit:
+                break
+        return records
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         # 讀取單筆快照中繼資料並解壓縮 .json.gz 回傳外層 RunDetailRecord 結構
@@ -488,10 +565,12 @@ class Database:
         result_payload: dict[str, Any] = {}
         if blob_path_str:
             blob_path = Path(blob_path_str)
-            if blob_path.exists():
-                result_payload = json.loads(
-                    gzip.decompress(blob_path.read_bytes()).decode("utf-8")
-                )
+            payload = _read_run_blob(blob_path)
+            if payload is None:
+                self._remember_blob_cache(blob_path, valid=False)
+                return None
+            self._remember_blob_cache(blob_path)
+            result_payload = payload
         return {
             "id": row["id"],
             "run_type": row["run_type"],
@@ -511,11 +590,15 @@ class Database:
             if row is None:
                 return False
             blob_path_str = row["result_blob_path"]
+            blob_path = Path(blob_path_str) if blob_path_str else None
+            if blob_path is not None and not blob_path.exists():
+                conn.execute("DELETE FROM backtest_runs WHERE id = ?", (run_id,))
+                self._forget_blob_cache(blob_path)
+                return False
             conn.execute("DELETE FROM backtest_runs WHERE id = ?", (run_id,))
-        if blob_path_str:
-            blob_path = Path(blob_path_str)
-            if blob_path.exists():
+            if blob_path is not None:
                 blob_path.unlink()
+                self._forget_blob_cache(blob_path)
         return True
 
     # -- Market Cache Metadata --------------------------------------------

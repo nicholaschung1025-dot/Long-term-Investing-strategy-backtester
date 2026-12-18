@@ -64,6 +64,25 @@ class SweepRequest(_Model):
         total = math.prod(len(axis.values) for axis in self.axes)
         if total > MAX_COMBINATIONS:
             raise ValueError("100")
+        market_fields = {
+            "start_date",
+            "end_date",
+            "inflation_mode",
+            "fixed_inflation_rate",
+            "fx_enabled",
+            "base_currency",
+            "symbol_currencies",
+        }
+        for axis in self.axes:
+            if axis.target != "config":
+                continue
+            path = axis.path.strip()
+            tokens = _tokens(path)
+            if tokens and tokens[0] in market_fields:
+                raise ValueError(
+                    f"Sweep config path {axis.path!r} changes market alignment "
+                    "and is not supported"
+                )
         return self
 
 

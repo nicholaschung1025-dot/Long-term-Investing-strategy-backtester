@@ -199,9 +199,21 @@ export function estimateOperandWarmupDays(operand: Operand): number {
   if (operand.kind === "constant") return 0;
   if (operand.kind === "macro") return operand.window ?? 0;
   if (operand.indicator === "price" || operand.indicator === "obv") return 0;
-  const warmup =
+  const baseWarmup =
     operand.window ??
     (operand.indicator === "drawdown" ? 0 : INDICATOR_DEFAULT_WARMUP[operand.indicator] ?? 0);
+  let warmup = baseWarmup;
+  if (operand.indicator === "adx") {
+    warmup = 2 * baseWarmup - 1;
+  } else if (operand.indicator === "stoch_d") {
+    warmup = baseWarmup + 2;
+  } else if (
+    operand.indicator === "cum_return" ||
+    operand.indicator === "volatility" ||
+    operand.indicator === "rsi"
+  ) {
+    warmup = baseWarmup + 1;
+  }
   return operand.timeframe === "weekly" ? warmup * 5 : warmup;
 }
 
@@ -209,12 +221,18 @@ export function estimateTreeWarmupDays(node: StrategyNode): number {
   const walk = (cur: StrategyNode): number => {
     if (cur.type === "asset") return 0;
     if (cur.type === "weight") {
-      const own = cur.method === "inverse_vol" ? cur.lookback_days ?? 0 : 0;
+      const own =
+        cur.method === "inverse_vol" && cur.lookback_days !== undefined
+          ? cur.lookback_days + 1
+          : 0;
       return Math.max(own, ...cur.children.map(walk));
     }
     if (cur.type === "filter_rank") {
-      const extra = cur.weight_method === "inverse_vol" ? cur.vol_lookback_days ?? 0 : 0;
-      return Math.max(cur.window, extra, ...cur.candidates.map(walk));
+      const extra =
+        cur.weight_method === "inverse_vol" ? (cur.vol_lookback_days ?? 0) + 1 : 0;
+      const metricExtra =
+        cur.metric === "cum_return" || cur.metric === "volatility" || cur.metric === "rsi" ? 1 : 0;
+      return Math.max(cur.window + metricExtra, extra, ...cur.candidates.map(walk));
     }
     const condWarmup = Math.max(
       0,

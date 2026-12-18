@@ -8,7 +8,7 @@ import type {
   StrategyNode,
 } from "../../api/types";
 import { extractSweepableAstPaths } from "../astPaths";
-import { fmtCurrency, fmtPct, fmtVarianceUsd } from "../format";
+import { escapeHtml, fmtCurrency, fmtPct, fmtVarianceUsd } from "../format";
 import { findActiveInterval } from "../intervals";
 import { formatRunStrategies, formatRunWindow, unwrapRunDetail } from "../runs";
 
@@ -107,6 +107,32 @@ describe("API payload sanitizers", () => {
     const cleanedCfg = cleanBacktestConfig(dirtyCfg);
     expect("uiOnlyField" in cleanedCfg).toBe(false);
     expect(cleanedCfg.initial_capital).toBe(100000);
+  });
+
+  it("preserves indicator timeframe while cleaning payloads", () => {
+    const tree: StrategyNode = {
+      id: "root",
+      type: "if_else",
+      combinator: "AND",
+      conditions: [
+        {
+          left: { kind: "indicator", symbol: "SPY", indicator: "rsi", window: 14, timeframe: "weekly" },
+          operator: ">",
+          right: { kind: "constant", value: 50 },
+        },
+      ],
+      then_branch: { id: "a", type: "asset", symbol: "SPY" },
+      else_branch: { id: "b", type: "asset", symbol: "SHY" },
+    };
+    const cleaned = cleanStrategyNode(tree);
+    expect(cleaned.type).toBe("if_else");
+    if (cleaned.type === "if_else") {
+      const left = cleaned.conditions[0].left;
+      expect(left.kind).toBe("indicator");
+      if (left.kind === "indicator") {
+        expect(left.timeframe).toBe("weekly");
+      }
+    }
   });
 });
 
@@ -252,5 +278,12 @@ describe("currency and variance formatters", () => {
     expect(fmtCurrency(1234, false, "JPY")).toMatch(/1,234/);
     expect(fmtCurrency(1234, false, "HKD")).toContain("HK");
     expect(fmtPct(0.0525, 2, true)).toBe("+5.25%");
+  });
+
+  it("escapes HTML for chart tooltip strings", () => {
+    expect(escapeHtml(`<img src=x onerror="alert('x')">&`)).toBe(
+      "&lt;img src=x onerror=&quot;alert(&#39;x&#39;)&quot;&gt;&amp;",
+    );
+    expect(escapeHtml(null)).toBe("");
   });
 });

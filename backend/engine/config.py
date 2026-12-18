@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -13,9 +15,44 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def _normalize_window_date(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        parsed = date.fromisoformat(text)
+    except ValueError as exc:
+        raise ValueError("date must use YYYY-MM-DD format") from exc
+    if len(text) != 10 or parsed.isoformat() != text:
+        raise ValueError("date must use YYYY-MM-DD format")
+    return text
+
+
+def _required_iso_date(value: str, field_name: str) -> str:
+    normalized = _normalize_window_date(value)
+    if normalized is None:
+        raise ValueError(f"{field_name} must use YYYY-MM-DD format")
+    return normalized
+
+
+def _finite(value: float, field_name: str) -> float:
+    if not math.isfinite(value):
+        raise ValueError(f"{field_name} must be finite")
+    return value
+
+
 class DrawdownBoostTier(_Model):
     threshold: float = Field(ge=-1.0, lt=0.0)
     boost_pct: float = Field(ge=0.0)
+
+    @field_validator("boost_pct")
+    @classmethod
+    def _finite_boost(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("boost_pct must be finite")
+        return value
 
 
 class DcaConfig(_Model):
@@ -43,6 +80,33 @@ class DcaConfig(_Model):
             raise ValueError("drawdown_boost_symbol must not be empty")
         return symbol
 
+    @field_validator("start_date", "end_date")
+    @classmethod
+    def _validate_window_dates(cls, value: str | None) -> str | None:
+        return _normalize_window_date(value)
+
+    @field_validator("base_amount")
+    @classmethod
+    def _finite_base_amount(cls, value: float) -> float:
+        return _finite(value, "base_amount")
+
+    @field_validator("step_up_rate")
+    @classmethod
+    def _validate_step_up_rate(cls, value: float) -> float:
+        if not math.isfinite(value) or value <= -1.0:
+            raise ValueError("step_up_rate must be finite and greater than -1")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_window_order(self) -> DcaConfig:
+        if (
+            self.start_date is not None
+            and self.end_date is not None
+            and self.start_date > self.end_date
+        ):
+            raise ValueError("start_date must be <= end_date")
+        return self
+
     @model_validator(mode="after")
     def _require_boost_symbol(self) -> DcaConfig:
         if (
@@ -67,11 +131,36 @@ class WithdrawalConfig(_Model):
     start_date: str | None = None
     end_date: str | None = None
 
+    @field_validator("start_date", "end_date")
+    @classmethod
+    def _validate_window_dates(cls, value: str | None) -> str | None:
+        return _normalize_window_date(value)
+
+    @field_validator("annual_amount", "annual_rate")
+    @classmethod
+    def _finite_amounts(cls, value: float) -> float:
+        return _finite(value, "withdrawal amount/rate")
+
+    @model_validator(mode="after")
+    def _validate_window_order(self) -> WithdrawalConfig:
+        if (
+            self.start_date is not None
+            and self.end_date is not None
+            and self.start_date > self.end_date
+        ):
+            raise ValueError("start_date must be <= end_date")
+        return self
+
 
 class DividendConfig(_Model):
     tax_rate: float = Field(default=0.0, ge=0.0, le=0.50)
     mode: Literal["drip", "cash_pool"] = "drip"
     drip_commission_free: bool = True
+
+    @field_validator("tax_rate")
+    @classmethod
+    def _finite_tax(cls, value: float) -> float:
+        return _finite(value, "tax_rate")
 
 
 class FrictionConfig(_Model):
@@ -80,12 +169,26 @@ class FrictionConfig(_Model):
     slippage_bps: float = Field(default=5.0, ge=0.0)
     fx_spread_bps: float = Field(default=0.0, ge=0.0)
 
+    @field_validator(
+        "commission_flat", "commission_bps", "slippage_bps", "fx_spread_bps"
+    )
+    @classmethod
+    def _finite_friction(cls, value: float) -> float:
+        return _finite(value, "friction")
+
 
 class RebalanceConfig(_Model):
     calendar: Literal["none", "monthly", "quarterly", "semi_annual", "annual"] = "none"
     drift_threshold: float | None = Field(default=None, gt=0.0, lt=1.0)
     signal_eval_frequency: Literal["daily", "weekly", "monthly"] = "monthly"
     min_trade_threshold: float = Field(default=0.005, ge=0.0, le=1.0)
+
+    @field_validator("drift_threshold", "min_trade_threshold")
+    @classmethod
+    def _finite_threshold(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        return _finite(value, "rebalance threshold")
 
 
 class BacktestConfig(_Model):
@@ -120,3 +223,31 @@ class BacktestConfig(_Model):
                 raise ValueError(f"Unsupported currency for {key}: {raw_value}")
             normalized[key] = currency
         return normalized
+
+    @field_validator("start_date")
+    @classmethod
+    def _validate_start_date(cls, value: str) -> str:
+        return _required_iso_date(value, "start_date")
+
+    @field_validator("end_date")
+    @classmethod
+    def _validate_end_date(cls, value: str) -> str:
+        return _required_iso_date(value, "end_date")
+
+    @field_validator("fixed_inflation_rate")
+    @classmethod
+    def _validate_fixed_inflation_rate(cls, value: float) -> float:
+        if not math.isfinite(value) or value <= -1.0:
+            raise ValueError("fixed_inflation_rate must be finite and greater than -1")
+        return value
+
+    @field_validator("initial_capital")
+    @classmethod
+    def _finite_initial_capital(cls, value: float) -> float:
+        return _finite(value, "initial_capital")
+
+    @model_validator(mode="after")
+    def _validate_date_order(self) -> BacktestConfig:
+        if self.start_date > self.end_date:
+            raise ValueError("start_date must be <= end_date")
+        return self

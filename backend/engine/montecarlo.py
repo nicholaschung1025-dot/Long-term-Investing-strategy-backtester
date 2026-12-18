@@ -7,14 +7,17 @@ inflation and boost correlations of the original history survive resampling.
 
 from __future__ import annotations
 
+import calendar
 import math
 import threading
+from datetime import date, timedelta
 from typing import Callable, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .config import BacktestConfig, DcaConfig, WithdrawalConfig
+from .config import BacktestConfig, DcaConfig, DrawdownBoostTier, WithdrawalConfig
+from .metrics import active_window_bounds
 from .simulator import MarketFrame, SimulationResult
 
 TRADING_DAYS = 252
@@ -42,6 +45,22 @@ class MonteCarloRequest(_Model):
     inflation_mode: Literal["historical_cpi", "fixed_rate", "none"] | None = None
     fixed_inflation_rate: float | None = None
 
+    @field_validator("fixed_inflation_rate")
+    @classmethod
+    def _validate_fixed_inflation_rate(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        if not math.isfinite(value) or value <= -1.0:
+            raise ValueError("fixed_inflation_rate must be finite and greater than -1")
+        return value
+
+    @field_validator("initial_capital")
+    @classmethod
+    def _finite_initial_capital(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("initial_capital must be finite")
+        return value
+
 
 class MonteCarloResult(_Model):
     years: list[int]
@@ -57,10 +76,10 @@ class MonteCarloResult(_Model):
 
 
 def _strength(value: float) -> float:
-    """Collapse a percentage-like boost to a multiplier (0.25 -> 1.25)."""
+    """Return the fractional DCA boost matching the simulator's 1 + boost_pct semantics."""
     if not math.isfinite(value) or value <= 0.0:
         return 0.0
-    return value / 100.0 if value > 1.0 else value
+    return value
 
 
 def _monthly_factors(daily: np.ndarray, steps: int) -> np.ndarray:
@@ -138,12 +157,150 @@ def _withdrawal_rate(withdrawal: WithdrawalConfig) -> float:
     return 0.0 if periods is None else 1.0 / periods
 
 
+def _first_weekday(year: int, month: int) -> date:
+    # MC projections have no exchange holiday calendar; first weekday is the closest proxy.
+    day = date(year, month, 1)
+    if day.weekday() == 5:
+        day += timedelta(days=2)
+    elif day.weekday() == 6:
+        day += timedelta(days=1)
+    return day
+
+
+def _add_calendar_months(anchor: date, months: int) -> date:
+    total = anchor.year * 12 + (anchor.month - 1) + months
+    year, month_index = divmod(total, 12)
+    month = month_index + 1
+    last_day = calendar.monthrange(year, month)[1]
+    return date(year, month, min(anchor.day, last_day))
+
+
+def _horizon_cutoff(anchor: date, steps: int) -> date:
+    return _add_calendar_months(anchor, steps) - timedelta(days=1)
+
+
+def _calendar_month_starts(anchor: date, cutoff: date) -> list[date]:
+    starts: list[date] = []
+    month_offset = 1
+    while True:
+        total = anchor.year * 12 + (anchor.month - 1) + month_offset
+        year, month_index = divmod(total, 12)
+        day = _first_weekday(year, month_index + 1)
+        if day >= cutoff:
+            break
+        starts.append(day)
+        month_offset += 1
+    return starts
+
+
+def _add_weekdays(day: date, count: int) -> date:
+    current = day
+    remaining = count
+    while remaining > 0:
+        current += timedelta(days=1)
+        if current.weekday() < 5:
+            remaining -= 1
+    return current
+
+
+def _weekly_dca_events(anchor: date, dca: DcaConfig, cutoff: date) -> list[date]:
+    events = [anchor] if dca.dca_on_start_date else []
+    if dca.frequency == "weekly":
+        days_to_monday = (7 - anchor.weekday()) % 7 or 7
+        current = anchor + timedelta(days=days_to_monday)
+        while current < cutoff:
+            events.append(current)
+            current += timedelta(days=7)
+    elif dca.frequency == "biweekly":
+        current = _add_weekdays(anchor, 10)
+        while current < cutoff:
+            events.append(current)
+            current = _add_weekdays(current, 10)
+    events.sort()
+    return events
+
+
+def _window_start_end(
+    start_date: str | None, end_date: str | None
+) -> tuple[date | None, date | None]:
+    return (
+        date.fromisoformat(start_date) if start_date is not None else None,
+        date.fromisoformat(end_date) if end_date is not None else None,
+    )
+
+
+def _filter_window(
+    events: list[date], start_date: str | None, end_date: str | None
+) -> list[date]:
+    window_start, window_end = _window_start_end(start_date, end_date)
+    return [
+        day
+        for day in events
+        if (window_start is None or day >= window_start)
+        and (window_end is None or day <= window_end)
+    ]
+
+
+def _recurring_month_events(
+    frequency: str, month_starts: list[date]
+) -> list[date]:
+    if frequency == "monthly":
+        return list(month_starts)
+    if frequency == "quarterly":
+        return [day for day in month_starts if day.month in (1, 4, 7, 10)]
+    if frequency == "annual":
+        return [day for day in month_starts if day.month == 1]
+    return []
+
+
+def _dca_event_dates(
+    anchor: date, dca: DcaConfig, cutoff: date
+) -> list[date]:
+    if dca.frequency == "none":
+        return []
+    if dca.frequency in ("weekly", "biweekly"):
+        events = _weekly_dca_events(anchor, dca, cutoff)
+    else:
+        month_starts = _calendar_month_starts(anchor, cutoff)
+        events = (
+            [anchor] if dca.dca_on_start_date else []
+        ) + _recurring_month_events(dca.frequency, month_starts)
+    return _filter_window(events, dca.start_date, dca.end_date)
+
+
+def _withdrawal_event_dates(
+    anchor: date, withdrawal: WithdrawalConfig, cutoff: date
+) -> list[date]:
+    if withdrawal.frequency == "none":
+        return []
+    month_starts = _calendar_month_starts(anchor, cutoff)
+    events = _recurring_month_events(withdrawal.frequency, month_starts)
+    return _filter_window(events, withdrawal.start_date, withdrawal.end_date)
+
+
+def _bucket_events(
+    events: list[date], anchor: date, steps: int
+) -> list[int]:
+    buckets = [0] * steps
+    for day in events:
+        month_index = (day.year - anchor.year) * 12 + (day.month - anchor.month)
+        buckets[min(max(month_index, 0), steps - 1)] += 1
+    return buckets
+
+
 def _dca_boost(dca: DcaConfig, portfolio_dd: np.ndarray, ref_dd: np.ndarray) -> np.ndarray:
     if not dca.drawdown_boost_tiers:
         return np.zeros_like(portfolio_dd)
     dd = portfolio_dd if dca.drawdown_boost_target == "portfolio" else ref_dd
     boost = np.zeros_like(dd)
-    for tier in sorted(dca.drawdown_boost_tiers, key=lambda item: item.threshold):
+    seen_thresholds: set[float] = set()
+    unique_tiers: list[DrawdownBoostTier] = []
+    for tier in dca.drawdown_boost_tiers:
+        if tier.threshold in seen_thresholds:
+            continue
+        seen_thresholds.add(tier.threshold)
+        unique_tiers.append(tier)
+    for tier in sorted(unique_tiers, key=lambda item: item.threshold, reverse=True):
         boost = np.where(dd <= tier.threshold, _strength(tier.boost_pct), boost)
     return boost
 
@@ -162,8 +319,8 @@ def run_monte_carlo(
             raise MonteCarloCancelledError()
 
     _check_cancelled()
-    returns = np.asarray(result.twr_daily_returns, dtype=float)
-    length = len(returns)
+    all_returns = np.asarray(result.twr_daily_returns, dtype=float)
+    source_length = len(all_returns)
     navs = np.asarray(result.nav_nominal, dtype=float) if result.nav_nominal else np.zeros(1)
     if req.initial_capital is not None:
         initial = float(req.initial_capital)
@@ -171,6 +328,14 @@ def run_monte_carlo(
         initial = float(navs[-1])
     else:
         initial = float(config.initial_capital)
+    active_start, active_last = active_window_bounds(result)
+    active_end = min(active_last + 1, source_length)
+    returns = (
+        all_returns[active_start:active_end]
+        if active_end > active_start
+        else np.array([], dtype=float)
+    )
+    length = len(returns)
     if length == 0:
         if on_progress is not None:
             on_progress(1, 1)
@@ -178,8 +343,10 @@ def run_monte_carlo(
 
     dca = req.dca or config.dca
     withdrawal = req.withdrawal or config.withdrawal
-    cpi_daily = _cpi_factors(market, config, req, length)
-    ref_daily = _ref_factors(market, dca, length)
+    cpi_all = _cpi_factors(market, config, req, source_length)
+    ref_all = _ref_factors(market, dca, source_length)
+    cpi_daily = cpi_all[active_start : active_start + length]
+    ref_daily = ref_all[active_start : active_start + length]
 
     steps = req.horizon_years * 12
     days = steps * DAYS_PER_MONTH
@@ -187,7 +354,7 @@ def run_monte_carlo(
     rng = np.random.default_rng(req.random_seed)
     indices = _bootstrap_indices(
         rng, length, blocks, req.num_simulations, req.block_size
-    )[:, :days]
+    ).reshape(req.num_simulations, blocks * req.block_size)[:, :days]
 
     _check_cancelled()
     sim_ret = returns[indices]
@@ -214,31 +381,62 @@ def run_monte_carlo(
 
     withdraw_period = _withdrawal_rate(withdrawal) if withdrawal.frequency != "none" else 0.0
     dca_active = dca.frequency != "none" and dca.base_amount > 0.0
+    anchor_raw = (
+        result.dates[active_start]
+        if result.dates and active_start < len(result.dates)
+        else config.start_date
+    )
+    try:
+        anchor_date = date.fromisoformat(anchor_raw)
+    except ValueError:
+        anchor_date = date(1970, 1, 1)
+    cutoff = _horizon_cutoff(anchor_date, steps)
+    dca_units = (
+        _bucket_events(_dca_event_dates(anchor_date, dca, cutoff), anchor_date, steps)
+        if dca_active
+        else [0] * steps
+    )
+    withdrawal_units = (
+        _bucket_events(
+            _withdrawal_event_dates(anchor_date, withdrawal, cutoff),
+            anchor_date,
+            steps,
+        )
+        if withdraw_period > 0.0
+        else [0] * steps
+    )
 
     for month in range(steps):
         _check_cancelled()
         year_index = month // 12
 
-        if withdraw_period > 0.0:
-            if withdrawal.mode == "percent_of_portfolio":
-                payout = nav * (withdrawal.annual_rate * withdraw_period)
-            else:
-                base = withdrawal.annual_amount * withdraw_period
-                payout = base * cpi_level if withdrawal.cpi_adjusted else np.full(sims, base)
-            nav = np.maximum(nav - payout, 0.0)
-
-        if dca_active:
+        if dca_active and dca_units[month] > 0:
+            units = float(dca_units[month])
             if dca.step_up_mode == "fixed_pct":
                 base = dca.base_amount * (1.0 + dca.step_up_rate) ** year_index
-                amount = np.full(sims, base, dtype=float)
+                amount = np.full(sims, base * units, dtype=float)
             elif dca.step_up_mode == "cpi":
-                amount = dca.base_amount * cpi_level
+                amount = dca.base_amount * units * cpi_level
             else:
-                amount = np.full(sims, dca.base_amount, dtype=float)
+                amount = np.full(sims, dca.base_amount * units, dtype=float)
             portfolio_dd = twr_level / twr_peak - 1.0
             ref_dd = ref_level / ref_peak - 1.0
             nav = nav + amount * (1.0 + _dca_boost(dca, portfolio_dd, ref_dd))
 
+        if withdraw_period > 0.0:
+            for _ in range(withdrawal_units[month]):
+                if withdrawal.mode == "percent_of_portfolio":
+                    payout = nav * (withdrawal.annual_rate * withdraw_period)
+                else:
+                    base = withdrawal.annual_amount * withdraw_period
+                    payout = (
+                        base * cpi_level
+                        if withdrawal.cpi_adjusted
+                        else np.full(sims, base)
+                    )
+                nav = np.maximum(nav - payout, 0.0)
+
+        depletion_year = np.where(nav > 0.0, np.inf, depletion_year)
         fresh = nav <= 0.0
         nav = np.where(fresh, 0.0, nav)
         newly_depleted = fresh & ~np.isfinite(depletion_year)

@@ -1,7 +1,7 @@
 import React, { useMemo } from "react";
 import type * as echarts from "echarts";
 import type { SimulationResult, ThemeMode } from "../../api/types";
-import { downsampleIndices, fmtPct, getChartTokens } from "../../utils/format";
+import { downsampleIndices, escapeHtml, fmtPct, getChartTokens } from "../../utils/format";
 import { EChartBox } from "./EChartBox";
 
 interface AllocationChartProps {
@@ -53,10 +53,10 @@ export const AllocationChart: React.FC<AllocationChartProps> = ({ simulation, th
           if (!items.length) return "";
           const nonZero = items.filter((it) => Number(it.value) > 0.05);
           return [
-            `<div style="font-weight:600;margin-bottom:4px">${items[0].axisValueLabel}</div>`,
+            `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(items[0].axisValueLabel)}</div>`,
             ...nonZero.map(
               (it) =>
-                `<div style="display:flex;justify-content:space-between;gap:14px"><span>${it.marker}${it.seriesName}</span><span>${fmtPct(Number(it.value) / 100, 1)}</span></div>`,
+                `<div style="display:flex;justify-content:space-between;gap:14px"><span>${it.marker}${escapeHtml(it.seriesName)}</span><span>${fmtPct(Number(it.value) / 100, 1)}</span></div>`,
             ),
           ].join("");
         },

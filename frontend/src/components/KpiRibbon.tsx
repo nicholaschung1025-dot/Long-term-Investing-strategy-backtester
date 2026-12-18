@@ -317,7 +317,7 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
           borderRight: "1px solid var(--hairline)",
           borderBottom: "1px solid var(--hairline)",
         }}
-        title={`Exact Daily P/L Variance: ${(metrics.daily_pnl_variance ?? 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${currency}² | Daily Ret Var: ${((metrics.daily_return_variance ?? 0) * 10000).toFixed(4)} bps² | CVaR 95%: ${fmtPct(metrics.cvar_95 ?? 0, 2)} | Skewness: ${metrics.return_skewness !== null && metrics.return_skewness !== undefined ? metrics.return_skewness.toFixed(2) : "—"}`}
+        title={`Exact Daily P/L Variance: ${(metrics.daily_pnl_variance ?? 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${currency}² | Daily Ret Var: ${((metrics.daily_return_variance ?? 0) * 1e8).toFixed(4)} bps² | CVaR 95%: ${fmtPct(metrics.cvar_95 ?? 0, 2)} | Skewness: ${metrics.return_skewness !== null && metrics.return_skewness !== undefined ? metrics.return_skewness.toFixed(2) : "—"}`}
       >
         <div style={{ position: "relative", zIndex: 1 }}>
         <div className="section-kicker">P/L Variance · CVaR 95%</div>

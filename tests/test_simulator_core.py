@@ -255,15 +255,15 @@ def test_ex_dividend_on_next_open_rebalance_day_follows_single_day_ordering() ->
 
     dividend = [e for e in result.ledger if e.event_type == "DIVIDEND"]
     assert len(dividend) == 1
-    # 7 post-fill shares * $2; dividend-before-rebalance would report 5 * $2.
-    assert dividend[0].gross_amount == pytest.approx(14.0)
+    # Prior-close holding 5 shares * $2; open-bought shares are not entitled.
+    assert dividend[0].gross_amount == pytest.approx(10.0)
     assert dividend[0].tax == pytest.approx(0.0)
     # Integer drip cannot buy a share, so the whole net dividend stays pooled.
     assert dividend[0].shares_delta == pytest.approx(0.0)
-    assert dividend[0].net_cash_impact == pytest.approx(14.0)
+    assert dividend[0].net_cash_impact == pytest.approx(10.0)
 
     nav_day = result.nav_nominal[2]
-    expected_pool = 110.0 + 14.0
+    expected_pool = 110.0 + 10.0
     assert result.weights_history[CASH_SYMBOL][2] == pytest.approx(
         expected_pool / nav_day
     )
@@ -284,9 +284,9 @@ def test_ex_dividend_on_next_open_rebalance_day_follows_single_day_ordering() ->
     fractional_dividend = [
         e for e in fractional.ledger if e.event_type == "DIVIDEND"
     ][0]
-    # Fractional mode keeps no cash remainder: 7.575 post-fill shares * $2.
-    assert fractional_dividend.gross_amount == pytest.approx(7.575 * 2.0)
-    assert fractional_dividend.shares_delta == pytest.approx(7.575 * 2.0 / 50.0)
+    # Fractional mode: prior-close 5.05 shares * $2, not post-fill 7.575 shares.
+    assert fractional_dividend.gross_amount == pytest.approx(5.05 * 2.0)
+    assert fractional_dividend.shares_delta == pytest.approx(5.05 * 2.0 / 50.0)
 
 
 def test_signal_min_trade_threshold_and_daily_drift_band() -> None:

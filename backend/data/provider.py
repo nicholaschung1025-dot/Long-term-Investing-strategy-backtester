@@ -108,7 +108,9 @@ class YFinanceProvider(DataProvider):
         ticker = yf.Ticker(symbol)
         raw = ticker.history(
             start=start or "1970-01-01",
-            end=end,
+            end=(pd.Timestamp(end) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+            if end
+            else None,
             auto_adjust=False,
             actions=True,
         )
@@ -200,7 +202,7 @@ class CsvImportProvider:
         text = text.lstrip("\ufeff")
 
         try:
-            raw = pd.read_csv(io.StringIO(text))
+            raw = pd.read_csv(io.StringIO(text), keep_default_na=False)
         except pd.errors.EmptyDataError as exc:
             raise ValueError("CSV content is empty") from exc
         if raw.empty:
@@ -212,22 +214,37 @@ class CsvImportProvider:
         if "close" not in lower:
             raise ValueError("CSV is missing the required 'Close' column")
 
-        def numeric(names: tuple[str, ...]) -> pd.Series | None:
+        def numeric(
+            names: tuple[str, ...], *, reject_invalid: bool = False
+        ) -> pd.Series | None:
             for name in names:
                 if name in lower:
-                    return pd.to_numeric(raw[lower[name]], errors="coerce")
+                    column = raw[lower[name]]
+                    converted = pd.to_numeric(column, errors="coerce")
+                    if reject_invalid:
+                        text = column.astype(str).str.strip()
+                        invalid = (text != "") & ~np.isfinite(converted.astype(float))
+                        if invalid.any():
+                            raise ValueError(
+                                f"CSV column '{name}' contains non-numeric values"
+                            )
+                    return converted
             return None
 
         close = numeric(("close",))
         assert close is not None
         dates = pd.to_datetime(raw[lower["date"]], errors="coerce")
-        open_ = numeric(("open",))
-        high = numeric(("high",))
-        low = numeric(("low",))
-        adj = numeric(("adj close", "adj_close", "adjusted close"))
-        volume = numeric(("volume",))
-        dividends = numeric(("dividends", "dividend"))
-        splits = numeric(("stock splits", "splits", "split"))
+        open_ = numeric(("open",), reject_invalid=True)
+        high = numeric(("high",), reject_invalid=True)
+        low = numeric(("low",), reject_invalid=True)
+        adj = numeric(
+            ("adj close", "adj_close", "adjusted close"), reject_invalid=True
+        )
+        volume = numeric(("volume",), reject_invalid=True)
+        dividends = numeric(("dividends", "dividend"), reject_invalid=True)
+        splits = numeric(
+            ("stock splits", "splits", "split"), reject_invalid=True
+        )
 
         length = len(raw)
         nan = pd.Series(np.full(length, np.nan), dtype=float)
@@ -247,6 +264,9 @@ class CsvImportProvider:
         frame = frame.dropna(subset=["Date", "Close"])
         if frame.empty:
             raise ValueError("CSV contains no usable Date/Close rows")
+        close_values = frame["Close"].to_numpy(dtype=float)
+        if not np.isfinite(close_values).all() or (close_values <= 0.0).any():
+            raise ValueError("CSV Close prices must be finite and positive")
 
         frame = frame.set_index("Date")
         frame.index = _to_naive_datetime_index(frame.index)
@@ -281,7 +301,7 @@ class CsvImportProvider:
         adj[-1] = close[-1]
         for i in range(len(close) - 2, -1, -1):
             prev_close = close[i]
-            if prev_close == 0 or not np.isfinite(prev_close):
+            if prev_close <= 0 or not np.isfinite(prev_close):
                 adj[i] = adj[i + 1]
                 continue
             dividend_at = dividends[i + 1]
@@ -290,10 +310,15 @@ class CsvImportProvider:
             split_at = splits[i + 1]
             split_factor = split_at if np.isfinite(split_at) and split_at > 0 else 1.0
             next_close = close[i + 1]
-            if next_close <= 0 or not np.isfinite(next_close):
+            denominator = next_close + dividend_at
+            if (
+                next_close <= 0
+                or not np.isfinite(next_close)
+                or denominator <= 0
+                or not np.isfinite(denominator)
+            ):
                 adj[i] = adj[i + 1]
                 continue
-            # total-return ratio: price move from i to i+1, net of the dividend
-            # paid at i+1, then undoing any split at i+1.
-            adj[i] = adj[i + 1] * ((prev_close - dividend_at) / next_close) / split_factor
+            # total-return ratio for the i-to-i+1 holding period, then undo any split at i+1.
+            adj[i] = adj[i + 1] * (prev_close / denominator) / split_factor
         return pd.Series(adj, index=frame.index, name="Adj Close")
