@@ -429,7 +429,12 @@ export const StressTestPage: React.FC<StressTestPageProps> = ({
                 </div>
               </div>
 
-              <MonteCarloChart result={mcResult} theme={theme} inflationAdjusted={mcReal} />
+              <MonteCarloChart
+                result={mcResult}
+                theme={theme}
+                inflationAdjusted={mcReal}
+                currency={config.fx_enabled ? (config.base_currency ?? "USD") : "USD"}
+              />
             </>
           )}
         </>

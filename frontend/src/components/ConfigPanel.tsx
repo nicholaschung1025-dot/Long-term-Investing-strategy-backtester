@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
 import type { BacktestConfig } from "../api/types";
+import { fmtCurrency } from "../utils/format";
 
 interface ConfigPanelProps {
   config: BacktestConfig;
@@ -67,11 +68,12 @@ const FieldRow: React.FC<{ label: string; children: React.ReactNode }> = ({ labe
 
 export const ConfigPanel: React.FC<ConfigPanelProps> = ({ config, onChange }) => {
   const { dca, withdrawal, dividend, friction, rebalance } = config;
+  const displayCurrency = config.fx_enabled ? (config.base_currency ?? "USD") : "USD";
 
   return (
     <div>
       {/* 1. Capital & Macro */}
-      <Section title="Capital & Macro" badge={`$${config.initial_capital.toLocaleString()}`} defaultOpen>
+      <Section title="Capital & Macro" badge={fmtCurrency(config.initial_capital, false, displayCurrency)} defaultOpen>
         <FieldRow label={`Initial Capital (${config.fx_enabled ? (config.base_currency ?? "USD") : "USD"})`}>
           <input
             type="number"
@@ -171,7 +173,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({ config, onChange }) =>
       {/* 2. DCA & Drawdown Boost */}
       <Section
         title="DCA & Drawdown Boost"
-        badge={dca.frequency === "none" ? "Off" : `${dca.frequency} $${dca.base_amount}`}
+        badge={dca.frequency === "none" ? "Off" : `${dca.frequency} ${fmtCurrency(dca.base_amount, false, displayCurrency)}`}
       >
         <FieldRow label="DCA Frequency">
           <select

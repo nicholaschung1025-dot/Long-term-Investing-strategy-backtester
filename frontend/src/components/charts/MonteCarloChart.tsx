@@ -8,12 +8,14 @@ interface MonteCarloChartProps {
   result: MonteCarloResult;
   theme: ThemeMode;
   inflationAdjusted: boolean;
+  currency?: string;
 }
 
 export const MonteCarloChart: React.FC<MonteCarloChartProps> = ({
   result,
   theme,
   inflationAdjusted,
+  currency = "USD",
 }) => {
   const fanOption = useMemo<echarts.EChartsCoreOption>(() => {
     const tokens = getChartTokens(theme);
@@ -39,11 +41,11 @@ export const MonteCarloChart: React.FC<MonteCarloChartProps> = ({
           const idx = items[0].dataIndex as number;
           return [
             `<div style="font-weight:600;margin-bottom:4px">Year ${result.years[idx]}</div>`,
-            `<div>P90: <b>${fmtCurrency(p90[idx])}</b></div>`,
-            `<div>P75: <b>${fmtCurrency(p75[idx])}</b></div>`,
-            `<div style="color:${tokens.seriesPrimary}">P50 (Median): <b>${fmtCurrency(p50[idx])}</b></div>`,
-            `<div>P25: <b>${fmtCurrency(p25[idx])}</b></div>`,
-            `<div style="color:${tokens.negative}">P10: <b>${fmtCurrency(p10[idx])}</b></div>`,
+            `<div>P90: <b>${fmtCurrency(p90[idx], false, currency)}</b></div>`,
+            `<div>P75: <b>${fmtCurrency(p75[idx], false, currency)}</b></div>`,
+            `<div style="color:${tokens.seriesPrimary}">P50 (Median): <b>${fmtCurrency(p50[idx], false, currency)}</b></div>`,
+            `<div>P25: <b>${fmtCurrency(p25[idx], false, currency)}</b></div>`,
+            `<div style="color:${tokens.negative}">P10: <b>${fmtCurrency(p10[idx], false, currency)}</b></div>`,
           ].join("");
         },
       },
@@ -62,7 +64,7 @@ export const MonteCarloChart: React.FC<MonteCarloChartProps> = ({
           color: tokens.textMuted,
           fontFamily: tokens.fontMono,
           fontSize: 10.5,
-          formatter: (v: number) => fmtCurrency(v, true),
+          formatter: (v: number) => fmtCurrency(v, true, currency),
         },
       },
       series: [
@@ -122,12 +124,12 @@ export const MonteCarloChart: React.FC<MonteCarloChartProps> = ({
         },
       ],
     };
-  }, [result, theme, inflationAdjusted]);
+  }, [result, theme, inflationAdjusted, currency]);
 
   const histOption = useMemo<echarts.EChartsCoreOption>(() => {
     const tokens = getChartTokens(theme);
     const bins = result.terminal_histogram ?? [];
-    const labels = bins.map((b) => fmtCurrency((b.bin_start + b.bin_end) / 2, true));
+    const labels = bins.map((b) => fmtCurrency((b.bin_start + b.bin_end) / 2, true, currency));
     const counts = bins.map((b) => b.count);
 
     return {
@@ -143,7 +145,7 @@ export const MonteCarloChart: React.FC<MonteCarloChartProps> = ({
           if (!item) return "";
           const bin = bins[item.dataIndex as number];
           if (!bin) return "";
-          return `<div>${fmtCurrency(bin.bin_start, true)} – ${fmtCurrency(bin.bin_end, true)}</div><div><b>${bin.count} paths</b></div>`;
+          return `<div>${fmtCurrency(bin.bin_start, true, currency)} – ${fmtCurrency(bin.bin_end, true, currency)}</div><div><b>${bin.count} paths</b></div>`;
         },
       },
       grid: { left: 42, right: 16, top: 20, bottom: 48 },
@@ -170,7 +172,7 @@ export const MonteCarloChart: React.FC<MonteCarloChartProps> = ({
         },
       ],
     };
-  }, [result, theme]);
+  }, [result, theme, currency]);
 
   return (
     <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.5fr) minmax(260px, 1fr)", gap: 14 }}>

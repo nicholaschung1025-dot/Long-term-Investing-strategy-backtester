@@ -33,6 +33,7 @@ interface AppShellProps {
   onRunBacktest: () => void;
   alignmentNotice: AlignmentNotice | null;
   statusError: string | null;
+  baseCurrency?: string;
   children: React.ReactNode;
 }
 
@@ -61,6 +62,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onRunBacktest,
   alignmentNotice,
   statusError,
+  baseCurrency = "USD",
   children,
 }) => {
   return (
@@ -295,7 +297,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           )}
         </div>
         <div className="mono-num" style={{ flexShrink: 0, fontSize: 11 }}>
-          Long-Only · Dual-Ledger Exact · USD
+          Long-Only · Dual-Ledger Exact · {baseCurrency}
         </div>
       </footer>
     </div>

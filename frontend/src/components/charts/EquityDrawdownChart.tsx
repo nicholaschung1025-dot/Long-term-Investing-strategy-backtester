@@ -253,8 +253,11 @@ export const EquityDrawdownChart: React.FC<EquityDrawdownChartProps> = ({
         },
       },
       legend: {
+        type: "scroll",
         top: 2,
         left: 8,
+        right: 12,
+        pageIconSize: 10,
         textStyle: { color: tokens.textMuted, fontFamily: tokens.fontSans, fontSize: 11.5 },
         itemWidth: 14,
         itemHeight: 8,

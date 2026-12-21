@@ -210,6 +210,10 @@ export const App: React.FC = () => {
       onRunBacktest={() => void executeBacktest()}
       alignmentNotice={runResult?.alignment_notice ?? null}
       statusError={statusError}
+      baseCurrency={
+        runResult?.strategies?.[0]?.fx_exposure?.base_currency ??
+        (config.fx_enabled ? (config.base_currency ?? "USD") : "USD")
+      }
     >
       <ErrorBoundary resetKey={activeTab}>
         {activeTab === "workbench" && (
@@ -293,20 +297,23 @@ export const App: React.FC = () => {
                 setRunResult(unwrapped);
                 const request = loaded.request as {
                   config?: unknown;
-                  strategies?: { tree?: StrategyNode }[];
+                  benchmarks?: BenchmarkSpec[];
+                  strategies?: { tree?: StrategyNode; strategy_id?: string | null }[];
                 };
                 if (request.config) {
                   setConfig(mergeConfigDefaults(request.config));
                 }
-                if (
-                  loaded.run_type === "single" &&
-                  Array.isArray(request.strategies) &&
-                  request.strategies.length === 1 &&
-                  request.strategies[0]?.tree
-                ) {
+                if (Array.isArray(request.strategies) && request.strategies[0]?.tree) {
                   setTree(ensureNodeIds(request.strategies[0].tree));
-                  setSelectedPresetId("");
                 }
+                if (Array.isArray(request.benchmarks)) {
+                  setBenchmarks(request.benchmarks);
+                }
+                const matchedStrategyId = loaded.strategy_id ?? request.strategies?.[0]?.strategy_id ?? "";
+                const matchedPreset = matchedStrategyId
+                  ? presets.find((p) => p.id === matchedStrategyId)
+                  : undefined;
+                setSelectedPresetId(matchedPreset ? matchedPreset.id : "");
                 // Compare snapshot data provenance against the current cache.
                 const notice = unwrapped.alignment_notice;
                 setSnapshotFingerprint(notice.data_fingerprint ?? null);
@@ -331,6 +338,7 @@ export const App: React.FC = () => {
                 setProvenanceDrift(drift);
                 setStrategyName(loaded.title || unwrapped.strategies[0].name);
                 setActiveTab("workbench");
+                window.scrollTo(0, 0);
               } catch (e) {
                 setStatusError(e instanceof Error ? e.message : "Failed to load run snapshot");
               }
