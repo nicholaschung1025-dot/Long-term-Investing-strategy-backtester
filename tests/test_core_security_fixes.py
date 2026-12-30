@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 
 from backend.api.app import create_app
 from backend.data.provider import DataProvider, FredProvider
-from backend.engine.config import BacktestConfig
 
 
 class _CountingFailProvider(DataProvider):

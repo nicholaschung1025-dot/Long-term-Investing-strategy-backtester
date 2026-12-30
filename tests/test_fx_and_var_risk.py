@@ -369,6 +369,7 @@ def test_fx_spread_fallback_and_provenance(tmp_path: Path) -> None:
     )
     assert notice_fb.message == (
         "Macro series used bundled offline fallback snapshot. "
+        "Macro fallback series: DTB3. "
         "FX rates used offline fallback constants for uncached pairs."
     )
     assert float(m_fb.symbols["0700.HK"].close.iloc[-1]) == pytest.approx(100.0 / 7.80)
@@ -539,13 +540,18 @@ def test_risk_var_three_methods_cov_and_edges(tmp_path: Path) -> None:
         assert est.cvar_99 <= est.var_99 < 0.0
         assert est.var_99 <= est.var_95
 
-    # Analytical covariance check sqrt(w^T Sigma w)
-    s_a = np.asarray(market.symbols["AAA"].close.iloc[market.effective_start_idx :], dtype=float)
-    s_b = np.asarray(market.symbols["BBB"].close.iloc[market.effective_start_idx :], dtype=float)
-    ret_mat = np.column_stack([s_a[1:] / s_a[:-1] - 1.0, s_b[1:] / s_b[:-1] - 1.0])
-    cov = np.cov(ret_mat, rowvar=False, ddof=1)
-    w = np.array([sim.weights_history["AAA"][-1], sim.weights_history["BBB"][-1]])
-    expected_cov_vol = float(np.sqrt(w @ cov @ w))
+    # Lagged-weight portfolio return std using total-return adjusted closes
+    start = max(int(market.effective_start_idx), 0)
+    active_len = len(sim.dates)
+    port_ret = np.zeros(active_len - 1, dtype=float)
+    for sym in ("AAA", "BBB"):
+        prices = np.asarray(
+            market.symbols[sym].adj_close.iloc[start : start + active_len], dtype=float
+        )
+        asset_ret = prices[1:] / prices[:-1] - 1.0
+        w_prev = np.asarray(sim.weights_history[sym][: active_len - 1], dtype=float)
+        port_ret += w_prev * asset_ret
+    expected_cov_vol = float(np.std(port_ret, ddof=1))
     cov_vol, _, _, _ = compute_portfolio_cov_vol(sim, market)
     assert cov_vol == pytest.approx(expected_cov_vol, rel=1e-9)
     assert report_1.cov_vol_daily == pytest.approx(expected_cov_vol, rel=1e-9)
@@ -592,6 +598,83 @@ def test_risk_var_three_methods_cov_and_edges(tmp_path: Path) -> None:
         assert est.cvar_95 <= est.var_95
         assert est.cvar_99 <= est.var_99
         assert est.var_99 <= est.var_95
+
+
+def test_risk_var_cov_uses_adj_close_for_ex_dividend_drop(tmp_path: Path) -> None:
+    dates = pd.bdate_range("2021-01-04", periods=30)
+    n = len(dates)
+    close = np.full(n, 100.0)
+    close[15:] = 90.0
+    dividends = np.zeros(n)
+    dividends[15] = 10.0
+    df = _make_df(dates, close, dividends=dividends)
+    df["Adj Close"] = 100.0
+    provider = _SyntheticProvider({"DIV": df})
+    cache_mgr = ParquetCacheManager(cache_dir=tmp_path / "cache", provider=provider, fred=_offline_fred())
+    cache_mgr.refresh_equity("DIV", force=True)
+
+    market, _ = _align(
+        cache_mgr,
+        ["DIV"],
+        dates[2].strftime("%Y-%m-%d"),
+        dates[-1].strftime("%Y-%m-%d"),
+        warmup_days=2,
+    )
+    cfg = _base_config(dates[2].strftime("%Y-%m-%d"), dates[-1].strftime("%Y-%m-%d"))
+    sim = run_simulation(AssetNode(symbol="DIV"), cfg, market)
+
+    cov_vol, _, _, _ = compute_portfolio_cov_vol(sim, market)
+    report = compute_risk_var_report(sim, market)
+    assert cov_vol == 0.0
+    assert report.cov_vol_daily == 0.0
+    assert report.cov_vol_annual == 0.0
+
+
+def test_risk_var_dynamic_switch_to_flat_preserves_risk(tmp_path: Path) -> None:
+    dates = pd.bdate_range("2021-01-04", periods=80)
+    n = len(dates)
+    returns = np.array([0.03 if i % 2 == 0 else -0.01 for i in range(n - 1)])
+    returns[-1] = -0.06
+    vol_prices = 100.0 * np.cumprod(1.0 + returns)
+    provider = _SyntheticProvider(
+        {
+            "VOL": _make_df(dates, np.concatenate([[100.0], vol_prices])),
+            "DEF": _make_df(dates, np.full(n, 50.0)),
+        }
+    )
+    cache_mgr = ParquetCacheManager(cache_dir=tmp_path / "cache", provider=provider, fred=_offline_fred())
+    for sym in ("VOL", "DEF"):
+        cache_mgr.refresh_equity(sym, force=True)
+
+    market, _ = _align(
+        cache_mgr,
+        ["VOL", "DEF"],
+        dates[2].strftime("%Y-%m-%d"),
+        dates[-1].strftime("%Y-%m-%d"),
+        warmup_days=2,
+    )
+    tree = IfElseNode(
+        conditions=[
+            Condition(
+                left=IndicatorOperand(symbol="VOL", indicator="price"),
+                operator=">",
+                right=IndicatorOperand(symbol="VOL", indicator="sma", window=3),
+            )
+        ],
+        then_branch=AssetNode(symbol="VOL"),
+        else_branch=AssetNode(symbol="DEF"),
+    )
+    cfg = _base_config(dates[2].strftime("%Y-%m-%d"), dates[-1].strftime("%Y-%m-%d"))
+    sim = run_simulation(tree, cfg, market)
+    assert sim.weights_history["VOL"][-2] == pytest.approx(1.0)
+    assert sim.weights_history["VOL"][-1] == pytest.approx(0.0)
+    assert sim.weights_history["DEF"][-1] == pytest.approx(1.0)
+
+    report = compute_risk_var_report(sim, market, mc_simulations=5_000, seed=7)
+    assert report.cov_vol_daily > 0.0
+    assert report.historical.cvar_99 < 0.0
+    assert report.parametric_cov.cvar_99 < 0.0
+    assert report.monte_carlo.cvar_99 < 0.0
 
 
 def test_api_end_to_end_fx_enabled_hkd(tmp_path: Path) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 
+import numpy as np
 import pandas as pd
 
 from .ast import (
@@ -80,36 +81,58 @@ def _condition_holds(
     return _COMPARATORS[condition.operator](left, right)
 
 
+def _returns_array(
+    symbol: str, series: pd.Series, indicator_cache: IndicatorCache
+) -> np.ndarray:
+    with indicator_cache._lock:
+        arr = indicator_cache._returns_cache.get(symbol)
+        if arr is None:
+            arr = series.pct_change().to_numpy(dtype=float)
+            indicator_cache._returns_cache[symbol] = arr
+        return arr
+
+
 def _synthetic_returns(
     weights: dict[str, float],
     idx: int,
     lookback_days: int,
     adj_close_map: dict[str, pd.Series],
-) -> pd.Series:
+    indicator_cache: IndicatorCache,
+) -> np.ndarray:
     """Daily returns of the sub-portfolio ``weights`` ending at ``idx``."""
     start = max(idx - lookback_days, 0)
     if idx - start < 1:
-        return pd.Series(dtype=float)
+        return np.empty(0, dtype=float)
 
-    combined: pd.Series | None = None
+    combined: np.ndarray | None = None
     for symbol, weight in weights.items():
         series = adj_close_map.get(symbol)
         if series is None or weight == 0.0:
             continue
-        returns = series.iloc[start : idx + 1].pct_change().iloc[1:] * weight
+        returns = _returns_array(symbol, series, indicator_cache)[
+            start + 1 : idx + 1
+        ] * weight
         if combined is None:
             combined = returns
         else:
-            combined = combined.add(
-                returns.reindex(combined.index).fillna(0.0), fill_value=0.0
+            combined = np.where(np.isnan(combined), 0.0, combined) + np.where(
+                np.isnan(returns), 0.0, returns
             )
-    return combined if combined is not None else pd.Series(dtype=float)
+    return combined if combined is not None else np.empty(0, dtype=float)
 
 
-def _annualized_vol(returns: pd.Series) -> float:
+def _annualized_vol(returns: np.ndarray | pd.Series) -> float:
     if len(returns) < 2:
         return math.inf
-    vol = float(returns.std(ddof=1) * math.sqrt(TRADING_DAYS))
+    arr = (
+        returns.to_numpy(dtype=float)
+        if isinstance(returns, pd.Series)
+        else np.asarray(returns, dtype=float)
+    )
+    finite_mask = ~np.isnan(arr)
+    if int(finite_mask.sum()) < 2:
+        return math.inf
+    vol = float(np.std(arr[finite_mask], ddof=1) * math.sqrt(TRADING_DAYS))
     return vol if math.isfinite(vol) else math.inf
 
 
@@ -187,7 +210,9 @@ def _eval_weight_node(
         ]
         vols = [
             _annualized_vol(
-                _synthetic_returns(child_weights, idx, node.lookback_days, adj_close_map)
+                _synthetic_returns(
+                    child_weights, idx, node.lookback_days, adj_close_map, indicator_cache
+                )
             )
             for child_weights, _ in child_results
         ]
@@ -249,7 +274,11 @@ def _eval_filter_rank_node(
         vols = [
             _annualized_vol(
                 _synthetic_returns(
-                    {candidate.symbol: 1.0}, idx, node.vol_lookback_days, adj_close_map
+                    {candidate.symbol: 1.0},
+                    idx,
+                    node.vol_lookback_days,
+                    adj_close_map,
+                    indicator_cache,
                 )
             )
             for _, candidate, _ in selected

@@ -666,7 +666,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                   ["Ending (Nom / Real)", `${fmtCurrency(primary.metrics.ending_value_nominal, false, displayCurrency)} / ${fmtCurrency(primary.metrics.ending_value_real, false, displayCurrency)}`],
                   ["TWR CAGR (Nom / Real)", `${fmtPct(primary.metrics.twr_cagr_nominal, 2, true)} / ${fmtPct(primary.metrics.twr_cagr_real, 2, true)}`],
                   ["XIRR (Nom / Real)", `${fmtPct(primary.metrics.xirr_nominal, 2, true)} / ${fmtPct(primary.metrics.xirr_real, 2, true)}`],
-                  ["Max Drawdown", `${fmtPct(primary.metrics.max_drawdown, 2)} (${primary.metrics.max_underwater_days}d)`],
+                  ["Max Drawdown", `${fmtPct(primary.metrics.max_drawdown, 2)} (${primary.metrics.max_underwater_days} trading days)`],
                   ["Sharpe / Sortino / Calmar", `${fmtNum(primary.metrics.sharpe_ratio)} / ${fmtNum(primary.metrics.sortino_ratio)} / ${fmtNum(primary.metrics.calmar_ratio)}`],
                   ["Daily P/L Var (σ)", `${fmtVarianceUsd(primary.metrics.daily_pnl_variance, displayCurrency)} (±${fmtCurrency(primary.metrics.daily_pnl_std, false, displayCurrency)})`],
                   ["CVaR 95% / Skew", `${fmtPct(primary.metrics.cvar_95, 2)} / ${fmtNum(primary.metrics.return_skewness, 2)}`],

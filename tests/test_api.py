@@ -88,6 +88,20 @@ def test_health_presets_and_validate_ast(tmp_path: Path) -> None:
     assert val.json()["max_warmup_days"] == 200
 
 
+def test_presets_response_is_gzip_compressed(tmp_path: Path) -> None:
+    client = _create_test_client(tmp_path)
+
+    response = client.get(
+        "/api/v1/strategies/presets",
+        headers={"Accept-Encoding": "gzip"},
+    )
+
+    assert response.status_code == 200
+    assert len(response.content) > 1000
+    assert response.headers.get("content-encoding") == "gzip"
+    assert len(response.json()) == 7
+
+
 def test_comparison_backtest_aligned_dates_and_snapshot_export(tmp_path: Path) -> None:
     client = _create_test_client(tmp_path)
     # Seed cache in offline-safe local synthetic provider

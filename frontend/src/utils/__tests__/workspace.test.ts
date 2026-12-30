@@ -145,6 +145,12 @@ describe("request-ready default config", () => {
     expect(cleaned.start_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(cleaned.end_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
+
+  it("cleanBacktestConfig and createDefaultConfig share identical defaults on partial input", () => {
+    const defaults = createDefaultConfig();
+    const cleaned = cleanBacktestConfig({} as BacktestConfig);
+    expect(cleaned).toEqual(defaults);
+  });
 });
 
 describe("strategy JSON export/import round-trip", () => {

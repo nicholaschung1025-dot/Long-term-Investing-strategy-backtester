@@ -403,12 +403,18 @@ def test_active_node_intervals_run_length_compressed_and_event_markers() -> None
     result = run_simulation(tree, config, market)
 
     intervals = result.active_node_intervals
+    fill_index = next(
+        index
+        for index, weight in enumerate(result.weights_history["A"])
+        if weight > 0.0
+    )
+    assert fill_index == 9
     assert len(intervals) == 2
     assert intervals[0].active_node_ids == ["n0", "n0.else"]
     assert intervals[0].start_date == result.dates[0]
-    assert intervals[0].end_date == result.dates[7]
+    assert intervals[0].end_date == result.dates[fill_index - 1]
     assert intervals[1].active_node_ids == ["n0", "n0.then"]
-    assert intervals[1].start_date == result.dates[8]
+    assert intervals[1].start_date == result.dates[fill_index]
     assert intervals[1].end_date == result.dates[-1]
     assert all(interval.summary_label for interval in intervals)
 
@@ -416,5 +422,92 @@ def test_active_node_intervals_run_length_compressed_and_event_markers() -> None
     assert result.event_markers[0].event_type == "SIGNAL_SWITCH"
     assert result.event_markers[0].date == result.dates[8]
 
-    assert result.weights_history["A"][7] == pytest.approx(0.0)
+    assert result.weights_history["A"][8] == pytest.approx(0.0)
     assert result.weights_history["A"][9] == pytest.approx(1.0)
+
+
+def test_below_min_trade_threshold_does_not_switch_active_node_intervals() -> None:
+    length = 16
+    dates = _dates("2024-03-01", length)
+    a_prices = [100.0] * 6 + [120.0] * (length - 6)
+    tree = IfElseNode(
+        conditions=[
+            Condition(
+                left=IndicatorOperand(symbol="A", indicator="price"),
+                operator=">",
+                right=ConstantOperand(value=110.0),
+            )
+        ],
+        then_branch=WeightNode(
+            method="specified",
+            weights=[0.6, 0.4],
+            children=[AssetNode(symbol="A"), AssetNode(symbol="B")],
+        ),
+        else_branch=fifty_fifty("A", "B"),
+    )
+    market = make_market(
+        {"A": a_prices, "B": [100.0] * length}, dates=dates
+    )
+    result = run_simulation(
+        tree,
+        make_config(
+            execution_timing="next_open",
+            rebalance=RebalanceConfig(
+                calendar="none",
+                signal_eval_frequency="daily",
+                min_trade_threshold=0.2,
+            ),
+        ),
+        market,
+    )
+
+    assert not [e for e in result.ledger if e.event_type == "SIGNAL_SWITCH"]
+    assert len(result.active_node_intervals) == 1
+    interval = result.active_node_intervals[0]
+    assert "n0.else" in interval.active_node_ids
+    assert "n0.then" not in interval.active_node_ids
+    assert interval.start_date == result.dates[0]
+    assert interval.end_date == result.dates[-1]
+
+
+def test_end_of_data_next_open_signal_does_not_switch_last_active_interval() -> None:
+    length = 10
+    dates = _dates("2024-04-01", length)
+    a_prices = [100.0] * (length - 1) + [200.0]
+    tree = IfElseNode(
+        conditions=[
+            Condition(
+                left=IndicatorOperand(symbol="A", indicator="price"),
+                operator=">",
+                right=ConstantOperand(value=150.0),
+            )
+        ],
+        then_branch=AssetNode(symbol="A"),
+        else_branch=AssetNode(symbol="B"),
+    )
+    market = make_market(
+        {"A": a_prices, "B": [100.0] * length}, dates=dates
+    )
+    result = run_simulation(
+        tree,
+        make_config(
+            execution_timing="next_open",
+            rebalance=RebalanceConfig(
+                calendar="none",
+                signal_eval_frequency="daily",
+                min_trade_threshold=0.005,
+            ),
+        ),
+        market,
+    )
+
+    signals = [
+        e for e in result.ledger if e.event_type == "SIGNAL_SWITCH"
+    ]
+    assert len(signals) == 1
+    assert "no fill" in signals[0].notes
+    assert len(result.active_node_intervals) == 1
+    interval = result.active_node_intervals[0]
+    assert interval.active_node_ids == ["n0", "n0.else"]
+    assert interval.end_date == result.dates[-1]
+    assert result.weights_history["A"][-1] == pytest.approx(0.0)

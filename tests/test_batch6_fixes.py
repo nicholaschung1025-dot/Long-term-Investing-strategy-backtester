@@ -15,7 +15,7 @@ from backend.engine.analytics import (
     compute_crisis_breakdown,
     compute_rolling_returns,
 )
-from backend.engine.config import BacktestConfig, DcaConfig, DrawdownBoostTier, WithdrawalConfig
+from backend.engine.config import BacktestConfig, DcaConfig, WithdrawalConfig
 from backend.engine.montecarlo import MonteCarloRequest, run_monte_carlo
 from backend.engine.simulator import MarketFrame, SimulationResult, SymbolFrame
 from backend.storage.db import Database

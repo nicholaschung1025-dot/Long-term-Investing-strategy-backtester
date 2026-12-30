@@ -98,81 +98,61 @@ def _zero_report(sample_size: int) -> RiskVaRReport:
     )
 
 
-def compute_portfolio_cov_vol(
+def _lagged_portfolio_returns(
     sim: SimulationResult, market: MarketFrame
-) -> tuple[float, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
-    active_twr = _finite_active_returns(sim)
+) -> np.ndarray | None:
     active_start, active_last = active_window_bounds(sim)
     active_end = min(active_last + 1, len(sim.dates))
     active_len = max(active_end - active_start, 0)
     if active_len < 2:
-        return _fallback_vol(active_twr), None, None, None
+        return None
 
-    weights_history = sim.weights_history or {}
-    ending_weights: dict[str, float] = {}
-    for symbol, series in weights_history.items():
-        if symbol == CASH_SYMBOL or symbol not in market.symbols:
-            continue
-        if not series:
-            continue
-        idx = min(active_end, len(series)) - 1
-        if idx < 0:
-            continue
-        try:
-            weight = float(series[idx])
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(weight) and weight > 0.0:
-            ending_weights[symbol] = weight
-
-    if not ending_weights:
-        return _fallback_vol(active_twr), None, None, None
-
-    symbols = sorted(ending_weights)
     start = max(int(market.effective_start_idx), 0) + active_start
-    returns_list: list[np.ndarray] = []
-    for symbol in symbols:
-        close = market.symbols[symbol].close
-        if len(close) < start + active_len:
-            return _fallback_vol(active_twr), None, None, None
-        prices = np.asarray(close.iloc[start : start + active_len], dtype=float)
+    port_ret = np.zeros(active_len - 1, dtype=float)
+    valid_symbols = 0
+    for symbol, series in (sim.weights_history or {}).items():
+        if symbol == CASH_SYMBOL or symbol not in market.symbols or not series:
+            continue
+        adj_close = market.symbols[symbol].adj_close
+        if len(adj_close) < start + active_len:
+            continue
+        prices = np.asarray(adj_close.iloc[start : start + active_len], dtype=float)
         if prices.size < 2:
-            return _fallback_vol(active_twr), None, None, None
+            continue
         with np.errstate(divide="ignore", invalid="ignore"):
-            asset_returns = prices[1:] / prices[:-1] - 1.0
-        asset_returns = np.where(np.isfinite(asset_returns), asset_returns, 0.0)
-        returns_list.append(asset_returns)
+            asset_ret = prices[1:] / prices[:-1] - 1.0
+        asset_ret = np.where(np.isfinite(asset_ret), asset_ret, 0.0)
 
-    returns_matrix = np.column_stack(returns_list).astype(float)
-    if returns_matrix.shape[0] < 2:
+        weights = np.zeros(active_len - 1, dtype=float)
+        lo = active_start
+        hi = min(active_start + active_len - 1, len(series))
+        if hi > lo:
+            try:
+                raw_weights = np.asarray(series[lo:hi], dtype=float)
+            except (TypeError, ValueError):
+                raw_weights = np.array([], dtype=float)
+            weights[: raw_weights.size] = np.where(
+                np.isfinite(raw_weights), raw_weights, 0.0
+            )
+        port_ret += weights * asset_ret
+        valid_symbols += 1
+
+    if valid_symbols == 0 or not np.all(np.isfinite(port_ret)):
+        return None
+    return port_ret
+
+
+def compute_portfolio_cov_vol(
+    sim: SimulationResult, market: MarketFrame
+) -> tuple[float, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+    active_twr = _finite_active_returns(sim)
+    port_returns = _lagged_portfolio_returns(sim, market)
+    if port_returns is None or port_returns.size < 2:
         return _fallback_vol(active_twr), None, None, None
-
-    n_assets = len(symbols)
-    cov = np.atleast_2d(np.cov(returns_matrix, rowvar=False, ddof=1)).astype(float)
-    if cov.shape != (n_assets, n_assets):
-        cov = cov.reshape((n_assets, n_assets))
-    mean_vec = np.mean(returns_matrix, axis=0).astype(float)
-    w = np.asarray([ending_weights[symbol] for symbol in symbols], dtype=float)
-    if not (np.all(np.isfinite(cov)) and np.all(np.isfinite(mean_vec)) and np.all(np.isfinite(w))):
-        return _fallback_vol(active_twr), None, None, None
-
-    cov_vol_daily = float(np.sqrt(max(0.0, float(w @ cov @ w))))
+    cov_vol_daily = float(np.std(port_returns, ddof=1))
     if not math.isfinite(cov_vol_daily):
         return _fallback_vol(active_twr), None, None, None
-    return cov_vol_daily, w, mean_vec, cov
-
-
-def _is_psd(matrix: np.ndarray) -> bool:
-    if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1] or matrix.shape[0] == 0:
-        return False
-    if not np.all(np.isfinite(matrix)):
-        return False
-    try:
-        eigvals = np.linalg.eigvalsh(0.5 * (matrix + matrix.T))
-    except np.linalg.LinAlgError:
-        return False
-    scale = max(1.0, float(np.max(np.abs(eigvals))))
-    return bool(np.min(eigvals) >= -1e-8 * scale)
+    return max(cov_vol_daily, 0.0), None, None, None
 
 
 def compute_risk_var_report(
@@ -196,11 +176,18 @@ def compute_risk_var_report(
     hist_cvar_99 = float(np.mean(tail_99)) if tail_99.size else hist_var_99
     historical = _sanitized_estimate(hist_var_95, hist_cvar_95, hist_var_99, hist_cvar_99)
 
-    # Parametric variance-covariance
-    cov_vol_daily, w, mean_vec, cov = compute_portfolio_cov_vol(sim, market)
+    # Parametric variance-covariance (lagged-weight ex-ante portfolio returns)
+    port_returns = _lagged_portfolio_returns(sim, market)
+    if port_returns is not None and port_returns.size >= 2:
+        mu = float(np.mean(port_returns))
+        cov_vol_daily = float(np.std(port_returns, ddof=1))
+        if not math.isfinite(cov_vol_daily) or cov_vol_daily < 0.0:
+            cov_vol_daily = _fallback_vol(active_twr)
+    else:
+        mu = float(np.mean(active_twr))
+        cov_vol_daily = _fallback_vol(active_twr)
     if not math.isfinite(cov_vol_daily) or cov_vol_daily < 0.0:
         cov_vol_daily = 0.0
-    mu = float(np.mean(active_twr))
     sigma = float(cov_vol_daily)
     if sigma <= 1e-15:
         par_var_95 = par_cvar_95 = par_var_99 = par_cvar_99 = mu
@@ -213,39 +200,10 @@ def compute_risk_var_report(
         par_cvar_99 = mu - sigma * float(norm.pdf(z99)) / 0.01
     parametric_cov = _sanitized_estimate(par_var_95, par_cvar_95, par_var_99, par_cvar_99)
 
-    # Monte Carlo simulation
+    # Monte Carlo simulation uses the same single portfolio return process
     rng = np.random.default_rng(seed)
     n_sims = max(int(mc_simulations), 1)
-    covariance_usable = (
-        w is not None
-        and mean_vec is not None
-        and cov is not None
-        and w.ndim == 1
-        and mean_vec.ndim == 1
-        and cov.ndim == 2
-        and cov.shape == (w.size, w.size)
-        and mean_vec.shape == (w.size,)
-        and np.all(np.isfinite(w))
-        and np.all(np.isfinite(mean_vec))
-        and _is_psd(cov)
-    )
-    if covariance_usable:
-        cov_sym = 0.5 * (cov + cov.T)
-        try:
-            min_eig = float(np.min(np.linalg.eigvalsh(cov_sym)))
-        except np.linalg.LinAlgError:
-            min_eig = 0.0
-        jitter = 1e-12 * np.eye(cov_sym.shape[0])
-        if min_eig < 0.0:
-            jitter = jitter + (-min_eig + 1e-15) * np.eye(cov_sym.shape[0])
-        draws = (
-            rng.multivariate_normal(
-                mean_vec, cov_sym + jitter, size=n_sims, method="eigh"
-            )
-            @ w
-        )
-    else:
-        draws = rng.normal(mu, sigma, size=n_sims)
+    draws = rng.normal(mu, sigma, size=n_sims)
     draws_arr = np.asarray(draws, dtype=float).reshape(-1)
     draws_arr = draws_arr[np.isfinite(draws_arr)]
     if draws_arr.size == 0:

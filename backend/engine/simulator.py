@@ -13,6 +13,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Literal
 
+import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
@@ -135,6 +136,12 @@ def _price_map(
     return prices
 
 
+def _price_map_arrays(
+    arrays: dict[str, np.ndarray], idx: int
+) -> dict[str, float]:
+    return {symbol: float(series[idx]) for symbol, series in arrays.items()}
+
+
 def _trade_terms(
     config: BacktestConfig,
     raw_price: float,
@@ -248,6 +255,12 @@ def _anniversary_years(current: pd.Timestamp, start_ts: pd.Timestamp) -> int:
     return max(years, 0)
 
 
+def _cpi_at(market: MarketFrame, cpi_arr: np.ndarray | None, idx: int) -> float:
+    if cpi_arr is not None:
+        return float(cpi_arr[idx])
+    return float(market.cpi_index.iloc[idx])
+
+
 def _compute_dca_amount(
     config: BacktestConfig,
     market: MarketFrame,
@@ -257,6 +270,7 @@ def _compute_dca_amount(
     start: int,
     dates: pd.DatetimeIndex,
     portfolio_twr_dd: float,
+    cpi_arr: np.ndarray | None = None,
 ) -> tuple[float, float]:
     """Return ``(dca_amount, applied_boost_pct)``."""
     dca = config.dca
@@ -268,8 +282,8 @@ def _compute_dca_amount(
         year_k = _anniversary_years(dates[exec_idx], dates[start])
         stepped = base * ((1.0 + dca.step_up_rate) ** year_k)
     elif dca.step_up_mode == "cpi":
-        cpi_start = float(market.cpi_index.iloc[start])
-        cpi_eval = float(market.cpi_index.iloc[eval_idx])
+        cpi_start = _cpi_at(market, cpi_arr, start)
+        cpi_eval = _cpi_at(market, cpi_arr, eval_idx)
         ratio = cpi_eval / cpi_start if cpi_start > 0.0 else 1.0
         stepped = base * ratio
     else:
@@ -299,6 +313,7 @@ def _compute_withdrawal_amount(
     eval_idx: int,
     start: int,
     nav_eval: float,
+    cpi_arr: np.ndarray | None = None,
 ) -> float:
     wd = config.withdrawal
     periods = {"monthly": 12.0, "quarterly": 4.0, "annual": 1.0}.get(wd.frequency)
@@ -308,16 +323,18 @@ def _compute_withdrawal_amount(
         return max(0.0, nav_eval * (wd.annual_rate / periods))
     base_period = wd.annual_amount / periods
     if wd.cpi_adjusted:
-        cpi_start = float(market.cpi_index.iloc[start])
-        cpi_eval = float(market.cpi_index.iloc[eval_idx])
+        cpi_start = _cpi_at(market, cpi_arr, start)
+        cpi_eval = _cpi_at(market, cpi_arr, eval_idx)
         ratio = cpi_eval / cpi_start if cpi_start > 0.0 else 1.0
         return max(0.0, base_period * ratio)
     return max(0.0, base_period)
 
 
-def _rate_at(series: pd.Series, idx: int) -> float:
+def _rate_at(series: pd.Series | np.ndarray, idx: int) -> float:
     try:
-        value = float(series.iloc[idx])
+        value = float(
+            series[idx] if isinstance(series, np.ndarray) else series.iloc[idx]
+        )
     except (IndexError, TypeError, ValueError):
         return 0.0
     return value if math.isfinite(value) else 0.0
@@ -659,6 +676,9 @@ class _PortfolioState:
         date: str,
         idx: int,
         holdings: dict[str, float] | None = None,
+        *,
+        div_arrs: dict[str, np.ndarray] | None = None,
+        close_arrs: dict[str, np.ndarray] | None = None,
     ) -> None:
         config = self.config
         integer = config.share_granularity == "integer"
@@ -672,7 +692,11 @@ class _PortfolioState:
             if held <= 0.0:
                 continue
             frame = frames[symbol]
-            dividend = float(frame.dividend.iloc[idx])
+            dividend = (
+                float(div_arrs[symbol][idx])
+                if div_arrs is not None
+                else float(frame.dividend.iloc[idx])
+            )
             if dividend <= 0.0:
                 continue
 
@@ -683,7 +707,11 @@ class _PortfolioState:
             self.dividend_tax_paid += tax
             self.net_dividends += net
 
-            price = float(frame.close.iloc[idx])
+            price = (
+                float(close_arrs[symbol][idx])
+                if close_arrs is not None
+                else float(frame.close.iloc[idx])
+            )
             shares_delta = 0.0
             fee = 0.0
             cash_impact = 0.0
@@ -1002,7 +1030,11 @@ def _empty_result(config: BacktestConfig, symbols: list[str]) -> SimulationResul
 
 
 def run_simulation(
-    tree: StrategyNode, config: BacktestConfig, market: MarketFrame
+    tree: StrategyNode,
+    config: BacktestConfig,
+    market: MarketFrame,
+    *,
+    indicator_cache: IndicatorCache | None = None,
 ) -> SimulationResult:
     validation = validate_strategy_tree(tree)
     tree = validation.tree
@@ -1015,6 +1047,26 @@ def run_simulation(
     if total_days == 0 or start >= total_days:
         return _empty_result(config, symbols)
 
+    date_strs = [d.strftime("%Y-%m-%d") for d in dates]
+    open_arrs = {
+        symbol: frame.open.to_numpy(dtype=float)
+        for symbol, frame in market.symbols.items()
+    }
+    close_arrs = {
+        symbol: frame.close.to_numpy(dtype=float)
+        for symbol, frame in market.symbols.items()
+    }
+    div_arrs = {
+        symbol: frame.dividend.to_numpy(dtype=float)
+        for symbol, frame in market.symbols.items()
+    }
+    tbill_arr = (
+        market.tbill_rate.to_numpy(dtype=float)
+        if market.tbill_rate is not None
+        else np.empty(0, dtype=float)
+    )
+    cpi_arr = market.cpi_index.to_numpy(dtype=float)
+
     adj_close_map: dict[str, pd.Series] = {
         symbol: frame.adj_close for symbol, frame in market.symbols.items()
     }
@@ -1023,11 +1075,12 @@ def run_simulation(
     )
     for macro_name, macro_vals in market.macro_series.items():
         adj_close_map[f"MACRO:{macro_name}"] = macro_vals
-    indicator_cache = IndicatorCache(
-        adj_close_map,
-        effective_start_idx=start,
-        ohlcv_map=getattr(market, "ohlcv_frames", None),
-    )
+    if indicator_cache is None:
+        indicator_cache = IndicatorCache(
+            adj_close_map,
+            effective_start_idx=start,
+            ohlcv_map=getattr(market, "ohlcv_frames", None),
+        )
 
     state = _PortfolioState(
         config=config,
@@ -1039,6 +1092,7 @@ def run_simulation(
     state.strategic_cash = config.initial_capital
 
     pending_target: dict[str, float] | None = None
+    pending_active_ids: list[str] | None = None
     pending_event: LedgerEventType = "REBALANCE"
     pending_dca_amount: float = 0.0
     pending_withdrawal_amount: float = 0.0
@@ -1067,8 +1121,10 @@ def run_simulation(
         else:
             state.execute_rebalance(
                 init_weights,
-                _price_map(market, start, init_field),
-                _date_str(dates, start),
+                _price_map_arrays(
+                    open_arrs if init_field == "open" else close_arrs, start
+                ),
+                date_strs[start],
                 "INIT",
             )
 
@@ -1091,14 +1147,22 @@ def run_simulation(
     peak_twr = 1.0
     has_invested = config.initial_capital > 0.0
 
-    start_date_str = _date_str(dates, start)
+    start_date_str = date_strs[start]
     if (
         config.dca.frequency != "none"
         and config.dca.dca_on_start_date
         and _in_date_window(start_date_str, config.dca.start_date, config.dca.end_date)
     ):
         day0_dca, day0_boost = _compute_dca_amount(
-            config, market, indicator_cache, init_eval_idx, start, start, dates, 0.0
+            config,
+            market,
+            indicator_cache,
+            init_eval_idx,
+            start,
+            start,
+            dates,
+            0.0,
+            cpi_arr=cpi_arr,
         )
         if config.execution_timing == "next_open" and day0_dca > 0.0:
             if deferred_initial:
@@ -1107,7 +1171,7 @@ def run_simulation(
                     if day0_boost > 0.0:
                         event_markers.append(
                             ChartEventMarker(
-                                date=_date_str(dates, start + 1),
+                                date=date_strs[start + 1],
                                 event_type="DCA_BOOST",
                                 label=f"DCA boost +{day0_boost:.0%}",
                             )
@@ -1115,7 +1179,10 @@ def run_simulation(
                 day0_open_dca = 0.0
             else:
                 state.execute_dca(
-                    day0_dca, last_target_weights, _price_map(market, start, "open"), start_date_str
+                    day0_dca,
+                    last_target_weights,
+                    _price_map_arrays(open_arrs, start),
+                    start_date_str,
                 )
                 has_invested = True
                 if day0_boost > 0.0:
@@ -1133,17 +1200,17 @@ def run_simulation(
         day0_open_dca = 0.0
 
     for idx in range(start, total_days):
-        date = _date_str(dates, idx)
+        date = date_strs[idx]
         open_cf = day0_open_dca if idx == start else 0.0
         close_cf = 0.0
 
         # 1. overnight cash interest
         if idx > start and config.cash_yield_mode == "tbill":
-            state.accrue_cash_interest(_rate_at(market.tbill_rate, idx - 1), date)
+            state.accrue_cash_interest(_rate_at(tbill_arr, idx - 1), date)
 
         # 2. pending next-open fills (rebalance first, then DCA / withdrawal)
         # Step 2 (Open Fill): 執行昨日收盤排程之再平衡／切換與到期 DCA／FIRE 提領，防止前視偏差
-        open_prices = _price_map(market, idx, "open")
+        open_prices = _price_map_arrays(open_arrs, idx)
         nav_open_before_cf = state.nav(open_prices)
         defer_open_fills = deferred_initial and idx == start
         if pending_target is not None and not defer_open_fills:
@@ -1153,6 +1220,9 @@ def run_simulation(
                 date,
                 pending_event,
             )
+            if pending_active_ids is not None:
+                active_node_ids = list(pending_active_ids)
+                pending_active_ids = None
             pending_target = None
             pending_event = "REBALANCE"
             nav_open_before_cf = state.nav(open_prices)
@@ -1184,10 +1254,12 @@ def run_simulation(
             date,
             idx,
             previous_close_shares,
+            div_arrs=div_arrs,
+            close_arrs=close_arrs,
         )
 
         # Step 4 (Close Signal): 僅使用當日及歷史已收盤資料評估 AST 訊號、偏離閾值與日曆再平衡
-        close_prices = _price_map(market, idx, "close")
+        close_prices = _price_map_arrays(close_arrs, idx)
         nav_before_decision = state.nav(close_prices)
 
         # 4. same_close Day-0 DCA (if applicable) + signal / calendar / drift decisions
@@ -1198,7 +1270,15 @@ def run_simulation(
                 and _in_date_window(date, config.dca.start_date, config.dca.end_date)
             ):
                 amt, boost = _compute_dca_amount(
-                    config, market, indicator_cache, idx, idx, start, dates, 0.0
+                    config,
+                    market,
+                    indicator_cache,
+                    idx,
+                    idx,
+                    start,
+                    dates,
+                    0.0,
+                    cpi_arr=cpi_arr,
                 )
                 if amt > 0.0:
                     deployed = state.execute_dca(amt, last_target_weights, close_prices, date)
@@ -1222,7 +1302,6 @@ def run_simulation(
                 new_weights, new_active_ids = evaluate_tree_with_trace(
                     tree, idx, adj_close_map, indicator_cache
                 )
-                active_node_ids = list(new_active_ids)
                 turnover = _one_way_turnover(
                     new_weights, last_target_weights
                 )
@@ -1258,8 +1337,10 @@ def run_simulation(
                             date,
                             "SIGNAL_SWITCH",
                         )
+                        active_node_ids = list(new_active_ids)
                     elif idx + 1 < total_days:
                         pending_target = dict(new_weights)
+                        pending_active_ids = list(new_active_ids)
                         pending_event = "SIGNAL_SWITCH"
                     else:
                         state.ledger.append(
@@ -1318,7 +1399,15 @@ def run_simulation(
                     else:
                         port_dd = 0.0
                     amt, boost = _compute_dca_amount(
-                        config, market, indicator_cache, idx, idx, start, dates, port_dd
+                        config,
+                        market,
+                        indicator_cache,
+                        idx,
+                        idx,
+                        start,
+                        dates,
+                        port_dd,
+                        cpi_arr=cpi_arr,
                     )
                     if amt > 0.0:
                         deployed = state.execute_dca(amt, last_target_weights, close_prices, date)
@@ -1343,7 +1432,7 @@ def run_simulation(
                     )
                 ):
                     wd_amt = _compute_withdrawal_amount(
-                        config, market, idx, start, state.nav(close_prices)
+                        config, market, idx, start, state.nav(close_prices), cpi_arr=cpi_arr
                     )
                     if wd_amt > 0.0:
                         paid, shortfall, depleted_now = state.execute_withdrawal(
@@ -1356,7 +1445,7 @@ def run_simulation(
 
         # 5. close valuation, TWR, weights, active-node interval
         nav_nom = max(0.0, state.nav(close_prices))
-        cpi = float(market.cpi_index.iloc[idx])
+        cpi = float(cpi_arr[idx])
         nav_def = nav_nom / cpi if cpi > 0.0 else nav_nom
 
         external_cashflow = open_cf + close_cf
@@ -1394,7 +1483,7 @@ def run_simulation(
 
         # Schedule next_open cashflows for idx + 1 using today's close state
         if config.execution_timing == "next_open" and idx + 1 < total_days:
-            next_date = _date_str(dates, idx + 1)
+            next_date = date_strs[idx + 1]
             if (
                 config.dca.frequency != "none"
                 and _is_period_start(idx + 1, start, config.dca.frequency, dates)
@@ -1402,7 +1491,15 @@ def run_simulation(
             ):
                 port_dd = (twr_level / peak_twr - 1.0) if has_invested and peak_twr > 0.0 else 0.0
                 amt, boost = _compute_dca_amount(
-                    config, market, indicator_cache, idx, idx + 1, start, dates, port_dd
+                    config,
+                    market,
+                    indicator_cache,
+                    idx,
+                    idx + 1,
+                    start,
+                    dates,
+                    port_dd,
+                    cpi_arr=cpi_arr,
                 )
                 if amt > 0.0:
                     pending_dca_amount += amt
@@ -1422,7 +1519,7 @@ def run_simulation(
                 )
             ):
                 pending_withdrawal_amount = _compute_withdrawal_amount(
-                    config, market, idx, start, nav_nom
+                    config, market, idx, start, nav_nom, cpi_arr=cpi_arr
                 )
 
         result_dates.append(date)

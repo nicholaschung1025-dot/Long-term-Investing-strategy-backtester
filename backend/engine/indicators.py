@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import threading
 from typing import Literal
 
 import numpy as np
@@ -362,6 +363,12 @@ class IndicatorCache:
         self._effective_start_idx = effective_start_idx
         self._ohlcv_map = ohlcv_map or {}
         self._series_cache: dict[tuple[str, str, int | None, str], pd.Series] = {}
+        self._array_cache: dict[tuple[str, str, int | None, str], np.ndarray] = {}
+        self._adj_close_arrays: dict[str, np.ndarray] = {
+            sym: s.to_numpy(dtype=float) for sym, s in adj_close_map.items()
+        }
+        self._returns_cache: dict[str, np.ndarray] = {}
+        self._lock = threading.RLock()
 
     def get(
         self,
@@ -371,18 +378,20 @@ class IndicatorCache:
         timeframe: str = "daily",
     ) -> pd.Series:
         key = (symbol, indicator, window, timeframe)
-        cached = self._series_cache.get(key)
-        if cached is None:
-            cached = compute_indicator(
-                self._adj_close_map[symbol],
-                indicator,
-                window,
-                self._effective_start_idx,
-                ohlcv=self._ohlcv_map.get(symbol),
-                timeframe=timeframe,
-            )
-            self._series_cache[key] = cached
-        return cached
+        with self._lock:
+            cached = self._series_cache.get(key)
+            if cached is None:
+                cached = compute_indicator(
+                    self._adj_close_map[symbol],
+                    indicator,
+                    window,
+                    self._effective_start_idx,
+                    ohlcv=self._ohlcv_map.get(symbol),
+                    timeframe=timeframe,
+                )
+                self._series_cache[key] = cached
+                self._array_cache[key] = cached.to_numpy(dtype=float)
+            return cached
 
     def get_value(
         self,
@@ -393,22 +402,28 @@ class IndicatorCache:
         timeframe: str = "daily",
     ) -> float:
         # 嚴格拒絕 NaN 指標值，避免 warmup 不足時無聲退化
-        value = float(self.get(symbol, indicator, window, timeframe).iloc[idx])
-        if not math.isfinite(value):
-            if (
-                math.isnan(value)
-                and window is None
-                and self._effective_start_idx > 0
-                and idx == self._effective_start_idx - 1
-            ):
-                if indicator == "drawdown":
-                    return 0.0
-                if indicator == "vwap":
-                    prior = float(self._adj_close_map[symbol].iloc[idx])
-                    if math.isfinite(prior):
-                        return prior
-            raise ValueError(
-                f"{indicator}(window={window}) for {symbol} is NaN at index {idx} "
-                "(insufficient warmup)"
-            )
-        return value
+        key = (symbol, indicator, window, timeframe)
+        with self._lock:
+            arr = self._array_cache.get(key)
+            if arr is None:
+                self.get(symbol, indicator, window, timeframe)
+                arr = self._array_cache[key]
+            value = float(arr[idx])
+            if not math.isfinite(value):
+                if (
+                    math.isnan(value)
+                    and window is None
+                    and self._effective_start_idx > 0
+                    and idx == self._effective_start_idx - 1
+                ):
+                    if indicator == "drawdown":
+                        return 0.0
+                    if indicator == "vwap":
+                        prior = float(self._adj_close_arrays[symbol][idx])
+                        if math.isfinite(prior):
+                            return prior
+                raise ValueError(
+                    f"{indicator}(window={window}) for {symbol} is NaN at index {idx} "
+                    "(insufficient warmup)"
+                )
+            return value

@@ -273,7 +273,7 @@ export const KpiRibbon: React.FC<KpiRibbonProps> = ({
               {fmtPct(animMdd, 2)}
             </div>
             <div className="mono-num" style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-              {metrics.mdd_trough_date ?? "—"} · {metrics.max_underwater_days}d underwater
+              {metrics.mdd_trough_date ?? "—"} · {metrics.max_underwater_days} trading days underwater
             </div>
           </div>
           <MicroSparkline values={ddSeries} stroke="var(--series-drawdown)" fill="var(--series-drawdown-fill)" />

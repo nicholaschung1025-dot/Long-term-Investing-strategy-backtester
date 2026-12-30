@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 
 from backend.data.cache import ParquetCacheManager
 from backend.data.provider import DataProvider, FredProvider, YFinanceProvider
@@ -132,6 +133,7 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=1)
 
     limiter = SlidingWindowRateLimiter(max_requests=rate_limit_per_min) if rate_limit_per_min > 0 else None
 

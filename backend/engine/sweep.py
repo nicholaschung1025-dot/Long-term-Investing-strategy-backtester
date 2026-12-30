@@ -15,10 +15,12 @@ import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Callable, Literal
 
+import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .ast import StrategyNode, validate_strategy_tree
 from .config import BacktestConfig
+from .indicators import CASH_SYMBOL, IndicatorCache, build_cash_adj_close
 from .metrics import MetricsSummary, compute_metrics
 from .simulator import MarketFrame, run_simulation
 
@@ -222,6 +224,34 @@ def run_parameter_sweep(
     market = market_loader(sorted(symbols), max_warmup)
     _raise_if_cancelled()
 
+    cache_lock = threading.Lock()
+    indicator_caches: dict[tuple[str, int], IndicatorCache] = {}
+
+    def _get_indicator_cache(cash_yield_mode: str) -> IndicatorCache | None:
+        if len(market.dates) == 0 or market.effective_start_idx >= len(market.dates):
+            return None
+        key = (cash_yield_mode, market.effective_start_idx)
+        with cache_lock:
+            cache = indicator_caches.get(key)
+            if cache is None:
+                dates = pd.DatetimeIndex(market.dates)
+                adj_close_map = {
+                    symbol: frame.adj_close
+                    for symbol, frame in market.symbols.items()
+                }
+                adj_close_map[CASH_SYMBOL] = build_cash_adj_close(
+                    dates, cash_yield_mode, market.tbill_rate
+                )
+                for macro_name, macro_vals in market.macro_series.items():
+                    adj_close_map[f"MACRO:{macro_name}"] = macro_vals
+                cache = IndicatorCache(
+                    adj_close_map,
+                    effective_start_idx=market.effective_start_idx,
+                    ohlcv_map=getattr(market, "ohlcv_frames", None),
+                )
+                indicator_caches[key] = cache
+            return cache
+
     x_axis = req.axes[0]
     y_axis = req.axes[1] if len(req.axes) > 1 else None
     rows = len(x_axis.values)
@@ -236,7 +266,10 @@ def run_parameter_sweep(
     def _evaluate(flat_index: int) -> tuple[int, dict[str, float | None], float | None]:
         _raise_if_cancelled()
         cell_tree, cell_config, _symbols, _warmup = cells[flat_index]
-        result = run_simulation(cell_tree, cell_config, market)
+        shared_cache = _get_indicator_cache(cell_config.cash_yield_mode)
+        result = run_simulation(
+            cell_tree, cell_config, market, indicator_cache=shared_cache
+        )
         _raise_if_cancelled()
         summary = compute_metrics(
             result, market, initial_capital=cell_config.initial_capital
@@ -246,7 +279,7 @@ def run_parameter_sweep(
         return flat_index, values, _metric_value(summary, req.metric)
 
     evaluated: dict[int, tuple[dict[str, float | None], float | None]] = {}
-    if total_cells > 1 and (max_workers is None or max_workers > 1):
+    if total_cells > 1 and max_workers is not None and max_workers > 1:
         workers = min(max_workers or (os.cpu_count() or 4), total_cells, 8)
         pool = ThreadPoolExecutor(max_workers=workers)
         futures = []

@@ -252,6 +252,16 @@ export interface StrategyInputSpec {
   rebalance_override?: RebalanceConfig | null;
 }
 
+export interface MacroSeriesProvenance {
+  series: string;
+  fred_id: string;
+  source: string;
+  last_observation_date?: string | null;
+  missing_months?: string[];
+  stale_days?: number;
+  fallback_used?: boolean;
+}
+
 export interface AlignmentNotice {
   requested_start_date: string;
   requested_end_date: string;
@@ -263,6 +273,7 @@ export interface AlignmentNotice {
   constraining_start_symbols: string[];
   constraining_end_symbols: string[];
   macro_fallback_used: boolean;
+  macro_provenance?: MacroSeriesProvenance[];
   data_fingerprint?: string | null;
   symbol_provenance?: Record<string, string>;
   message: string;

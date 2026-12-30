@@ -138,70 +138,131 @@ export function cleanStrategyNode(node: StrategyNode): StrategyNode {
   };
 }
 
+const DEFAULT_CONFIG: Omit<BacktestConfig, "end_date"> = {
+  start_date: "2007-01-01",
+  initial_capital: 100000,
+  execution_timing: "next_open",
+  share_granularity: "fractional",
+  cash_yield_mode: "tbill",
+  inflation_mode: "historical_cpi",
+  fixed_inflation_rate: 0.025,
+  base_currency: "USD",
+  symbol_currencies: {},
+  fx_enabled: false,
+  dca: {
+    frequency: "none",
+    base_amount: 1000,
+    step_up_mode: "none",
+    step_up_rate: 0.03,
+    drawdown_boost_target: "portfolio",
+    drawdown_boost_symbol: "SPY",
+    drawdown_boost_tiers: [],
+    dca_on_start_date: false,
+    start_date: null,
+    end_date: null,
+  },
+  withdrawal: {
+    frequency: "none",
+    mode: "percent_of_portfolio",
+    annual_amount: 40000,
+    annual_rate: 0.04,
+    cpi_adjusted: true,
+    start_date: null,
+    end_date: null,
+  },
+  dividend: {
+    tax_rate: 0,
+    mode: "drip",
+    drip_commission_free: true,
+  },
+  friction: {
+    commission_flat: 0,
+    commission_bps: 0,
+    slippage_bps: 5,
+    fx_spread_bps: 0,
+  },
+  rebalance: {
+    calendar: "quarterly",
+    drift_threshold: null,
+    signal_eval_frequency: "daily",
+    min_trade_threshold: 0.01,
+  },
+};
+
 /** Strips unknown fields from BacktestConfig before API calls. */
 export function cleanBacktestConfig(cfg: BacktestConfig): BacktestConfig {
   const num = (value: unknown, fallback: number): number => {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : fallback;
   };
+  const d = DEFAULT_CONFIG;
   const today = new Date().toISOString().slice(0, 10);
   return {
-    start_date: cfg.start_date || "2007-01-01",
+    start_date: cfg.start_date || d.start_date,
     end_date: cfg.end_date || today,
-    initial_capital: num(cfg.initial_capital, 100000),
-    execution_timing: cfg.execution_timing ?? "next_open",
-    share_granularity: cfg.share_granularity ?? "fractional",
-    cash_yield_mode: cfg.cash_yield_mode ?? "tbill",
-    inflation_mode: cfg.inflation_mode ?? "historical_cpi",
-    fixed_inflation_rate: num(cfg.fixed_inflation_rate, 0.025),
-    base_currency: cfg.base_currency ?? "USD",
-    symbol_currencies: cfg.symbol_currencies ?? {},
-    fx_enabled: Boolean(cfg.fx_enabled ?? false),
+    initial_capital: num(cfg.initial_capital, d.initial_capital),
+    execution_timing: cfg.execution_timing ?? d.execution_timing,
+    share_granularity: cfg.share_granularity ?? d.share_granularity,
+    cash_yield_mode: cfg.cash_yield_mode ?? d.cash_yield_mode,
+    inflation_mode: cfg.inflation_mode ?? d.inflation_mode,
+    fixed_inflation_rate: num(cfg.fixed_inflation_rate, d.fixed_inflation_rate),
+    base_currency: cfg.base_currency ?? d.base_currency,
+    symbol_currencies: { ...(cfg.symbol_currencies ?? d.symbol_currencies) },
+    fx_enabled: Boolean(cfg.fx_enabled ?? d.fx_enabled),
     dca: {
-      frequency: cfg.dca?.frequency ?? "none",
-      base_amount: num(cfg.dca?.base_amount, 0),
-      step_up_mode: cfg.dca?.step_up_mode ?? "none",
-      step_up_rate: num(cfg.dca?.step_up_rate, 0),
-      drawdown_boost_target: cfg.dca?.drawdown_boost_target ?? "portfolio",
-      drawdown_boost_symbol: cfg.dca?.drawdown_boost_symbol ?? null,
+      frequency: cfg.dca?.frequency ?? d.dca.frequency,
+      base_amount: num(cfg.dca?.base_amount, d.dca.base_amount),
+      step_up_mode: cfg.dca?.step_up_mode ?? d.dca.step_up_mode,
+      step_up_rate: num(cfg.dca?.step_up_rate, d.dca.step_up_rate),
+      drawdown_boost_target: cfg.dca?.drawdown_boost_target ?? d.dca.drawdown_boost_target,
+      drawdown_boost_symbol:
+        cfg.dca?.drawdown_boost_symbol === undefined
+          ? d.dca.drawdown_boost_symbol
+          : cfg.dca.drawdown_boost_symbol,
       drawdown_boost_tiers: Array.isArray(cfg.dca?.drawdown_boost_tiers)
         ? cfg.dca.drawdown_boost_tiers.map((t) => ({
             threshold: num(t.threshold, -0.1),
             boost_pct: num(t.boost_pct, 0),
           }))
-        : [],
-      dca_on_start_date: Boolean(cfg.dca?.dca_on_start_date ?? true),
-      start_date: cfg.dca?.start_date || null,
-      end_date: cfg.dca?.end_date || null,
+        : [...d.dca.drawdown_boost_tiers],
+      dca_on_start_date: Boolean(cfg.dca?.dca_on_start_date ?? d.dca.dca_on_start_date),
+      start_date: cfg.dca?.start_date || d.dca.start_date,
+      end_date: cfg.dca?.end_date || d.dca.end_date,
     },
     withdrawal: {
-      frequency: cfg.withdrawal?.frequency ?? "none",
-      mode: cfg.withdrawal?.mode ?? "fixed_amount",
-      annual_amount: num(cfg.withdrawal?.annual_amount, 0),
-      annual_rate: num(cfg.withdrawal?.annual_rate, 0),
-      cpi_adjusted: Boolean(cfg.withdrawal?.cpi_adjusted ?? true),
-      start_date: cfg.withdrawal?.start_date || null,
-      end_date: cfg.withdrawal?.end_date || null,
+      frequency: cfg.withdrawal?.frequency ?? d.withdrawal.frequency,
+      mode: cfg.withdrawal?.mode ?? d.withdrawal.mode,
+      annual_amount: num(cfg.withdrawal?.annual_amount, d.withdrawal.annual_amount),
+      annual_rate: num(cfg.withdrawal?.annual_rate, d.withdrawal.annual_rate),
+      cpi_adjusted: Boolean(cfg.withdrawal?.cpi_adjusted ?? d.withdrawal.cpi_adjusted),
+      start_date: cfg.withdrawal?.start_date || d.withdrawal.start_date,
+      end_date: cfg.withdrawal?.end_date || d.withdrawal.end_date,
     },
     dividend: {
-      tax_rate: num(cfg.dividend?.tax_rate, 0),
-      mode: cfg.dividend?.mode ?? "drip",
-      drip_commission_free: Boolean(cfg.dividend?.drip_commission_free ?? true),
+      tax_rate: num(cfg.dividend?.tax_rate, d.dividend.tax_rate),
+      mode: cfg.dividend?.mode ?? d.dividend.mode,
+      drip_commission_free: Boolean(
+        cfg.dividend?.drip_commission_free ?? d.dividend.drip_commission_free,
+      ),
     },
     friction: {
-      commission_flat: num(cfg.friction?.commission_flat, 0),
-      commission_bps: num(cfg.friction?.commission_bps, 0),
-      slippage_bps: num(cfg.friction?.slippage_bps, 5),
-      fx_spread_bps: num(cfg.friction?.fx_spread_bps, 0),
+      commission_flat: num(cfg.friction?.commission_flat, d.friction.commission_flat),
+      commission_bps: num(cfg.friction?.commission_bps, d.friction.commission_bps),
+      slippage_bps: num(cfg.friction?.slippage_bps, d.friction.slippage_bps),
+      fx_spread_bps: num(cfg.friction?.fx_spread_bps, d.friction.fx_spread_bps ?? 0),
     },
     rebalance: {
-      calendar: cfg.rebalance?.calendar ?? "none",
+      calendar: cfg.rebalance?.calendar ?? d.rebalance.calendar,
       drift_threshold:
         cfg.rebalance?.drift_threshold === null || cfg.rebalance?.drift_threshold === undefined
-          ? null
+          ? d.rebalance.drift_threshold
           : num(cfg.rebalance.drift_threshold, 0.05),
-      signal_eval_frequency: cfg.rebalance?.signal_eval_frequency ?? "monthly",
-      min_trade_threshold: num(cfg.rebalance?.min_trade_threshold, 0.005),
+      signal_eval_frequency:
+        cfg.rebalance?.signal_eval_frequency ?? d.rebalance.signal_eval_frequency,
+      min_trade_threshold: num(
+        cfg.rebalance?.min_trade_threshold,
+        d.rebalance.min_trade_threshold,
+      ),
     },
   };
 }
@@ -376,55 +437,18 @@ export const api = {
 };
 
 export function createDefaultConfig(): BacktestConfig {
+  const d = DEFAULT_CONFIG;
   return {
-    start_date: "2007-01-01",
+    ...d,
     end_date: new Date().toISOString().slice(0, 10),
-    initial_capital: 100000,
-    execution_timing: "next_open",
-    share_granularity: "fractional",
-    cash_yield_mode: "tbill",
-    inflation_mode: "historical_cpi",
-    fixed_inflation_rate: 0.025,
-    base_currency: "USD",
-    symbol_currencies: {},
-    fx_enabled: false,
+    symbol_currencies: { ...d.symbol_currencies },
     dca: {
-      frequency: "none",
-      base_amount: 1000,
-      step_up_mode: "none",
-      step_up_rate: 0.03,
-      drawdown_boost_target: "portfolio",
-      drawdown_boost_symbol: "SPY",
-      drawdown_boost_tiers: [],
-      dca_on_start_date: false,
-      start_date: null,
-      end_date: null,
+      ...d.dca,
+      drawdown_boost_tiers: [...d.dca.drawdown_boost_tiers],
     },
-    withdrawal: {
-      frequency: "none",
-      mode: "percent_of_portfolio",
-      annual_amount: 40000,
-      annual_rate: 0.04,
-      cpi_adjusted: true,
-      start_date: null,
-      end_date: null,
-    },
-    dividend: {
-      tax_rate: 0,
-      mode: "drip",
-      drip_commission_free: true,
-    },
-    friction: {
-      commission_flat: 0,
-      commission_bps: 0,
-      slippage_bps: 5,
-      fx_spread_bps: 0,
-    },
-    rebalance: {
-      calendar: "quarterly",
-      drift_threshold: null,
-      signal_eval_frequency: "daily",
-      min_trade_threshold: 0.01,
-    },
+    withdrawal: { ...d.withdrawal },
+    dividend: { ...d.dividend },
+    friction: { ...d.friction },
+    rebalance: { ...d.rebalance },
   };
 }

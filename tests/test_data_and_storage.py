@@ -237,6 +237,73 @@ def test_alignment_notice_trims_to_latest_ipo_after_warmup_and_fred_fallback(
         )
 
 
+def test_alignment_notice_reports_missing_macro_month(tmp_path: Path):
+    aapl = make_frame("2019-01-02", "2021-12-31", 100.0)
+    provider = RecordingProvider(full={"AAPL": aapl})
+    manager = build_manager(tmp_path, provider, MetadataStore())
+    manager.get_equity("AAPL", force_refresh=True)
+
+    cpi_index = pd.date_range("2018-01-01", "2022-12-01", freq="MS")
+    cpi_index = cpi_index[cpi_index != pd.Timestamp("2020-06-01")]
+    cpi = pd.Series(
+        [100.0 + i for i in range(len(cpi_index))], index=cpi_index, name="value"
+    )
+    cpi.index.name = "Date"
+    cpi.to_frame("value").to_parquet(manager.macro_dir / "CPIAUCSL.parquet")
+
+    tbill_index = pd.bdate_range("2019-01-01", "2021-12-31")
+    tbill = pd.Series(2.0, index=tbill_index, name="value")
+    tbill.index.name = "Date"
+    tbill.to_frame("value").to_parquet(manager.macro_dir / "DTB3.parquet")
+
+    _, notice = align_market_frame(
+        symbols=["AAPL"],
+        start_date="2019-01-02",
+        end_date="2021-12-31",
+        warmup_days=0,
+        inflation_mode="historical_cpi",
+        fixed_inflation_rate=0.0,
+        cash_yield_mode="tbill",
+        cache_mgr=manager,
+        offline_only=True,
+    )
+
+    cpi_prov = next(p for p in notice.macro_provenance if p.fred_id == "CPIAUCSL")
+    assert "2020-06-01" in cpi_prov.missing_months
+    assert cpi_prov.source == "fred"
+    assert "missing months" in notice.message
+    assert "2020-06-01" in notice.message
+
+
+def test_alignment_notice_reports_bundled_macro_fallback_provenance(tmp_path: Path):
+    aapl = make_frame("2019-01-02", "2021-12-31", 100.0)
+    provider = RecordingProvider(full={"AAPL": aapl})
+    manager = build_manager(tmp_path, provider, MetadataStore())
+    manager.get_equity("AAPL", force_refresh=True)
+    assert not (tmp_path / "macro" / "CPIAUCSL.parquet").exists()
+
+    _, notice = align_market_frame(
+        symbols=["AAPL"],
+        start_date="2019-01-02",
+        end_date="2021-12-31",
+        warmup_days=0,
+        inflation_mode="historical_cpi",
+        fixed_inflation_rate=0.0,
+        cash_yield_mode="tbill",
+        cache_mgr=manager,
+        offline_only=True,
+    )
+
+    assert notice.macro_fallback_used is True
+    by_fred = {p.fred_id: p for p in notice.macro_provenance}
+    assert by_fred["CPIAUCSL"].fallback_used is True
+    assert by_fred["CPIAUCSL"].source == "fred_bundled"
+    assert by_fred["DTB3"].fallback_used is True
+    assert by_fred["DTB3"].source == "fred_bundled"
+    assert "CPIAUCSL" in notice.message
+    assert "DTB3" in notice.message
+
+
 def test_csv_import_reconstructs_adj_close_from_dividends():
     parser = CsvImportProvider()
     content = (

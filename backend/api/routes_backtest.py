@@ -30,6 +30,11 @@ from backend.engine.analytics import (
 )
 from backend.engine.ast import StrategyNode, get_builtin_presets, validate_strategy_tree
 from backend.engine.config import BacktestConfig, RebalanceConfig
+from backend.engine.indicators import (
+    CASH_SYMBOL,
+    IndicatorCache,
+    build_cash_adj_close,
+)
 from backend.engine.metrics import MetricsSummary, compute_metrics
 from backend.engine.montecarlo import (
     MonteCarloCancelledError,
@@ -455,8 +460,43 @@ def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunRe
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     # 4. 執行基準與策略模擬、計算績效／滾動／危機分析，必要時壓縮寫入 SQLite 快照
+    indicator_caches: dict[tuple[str, int], IndicatorCache] = {}
+
+    def _get_shared_indicator_cache(cash_yield_mode: str) -> IndicatorCache | None:
+        if len(market.dates) == 0 or market.effective_start_idx >= len(market.dates):
+            return None
+        key = (cash_yield_mode, market.effective_start_idx)
+        cache = indicator_caches.get(key)
+        if cache is None:
+            dates_idx = pd.DatetimeIndex(market.dates)
+            adj_close_map = {
+                symbol: frame.adj_close
+                for symbol, frame in market.symbols.items()
+            }
+            adj_close_map[CASH_SYMBOL] = build_cash_adj_close(
+                dates_idx, cash_yield_mode, market.tbill_rate
+            )
+            for macro_name, macro_vals in market.macro_series.items():
+                adj_close_map[f"MACRO:{macro_name}"] = macro_vals
+            cache = IndicatorCache(
+                adj_close_map,
+                effective_start_idx=market.effective_start_idx,
+                ohlcv_map=getattr(market, "ohlcv_frames", None),
+            )
+            indicator_caches[key] = cache
+        return cache
+
     bench_sims: list[tuple[str, SimulationResult, BacktestConfig]] = [
-        (name, run_simulation(tree, cfg, market), cfg)
+        (
+            name,
+            run_simulation(
+                tree,
+                cfg,
+                market,
+                indicator_cache=_get_shared_indicator_cache(cfg.cash_yield_mode),
+            ),
+            cfg,
+        )
         for name, tree, cfg in validated_benchmarks
     ]
     primary_bench_twr: pd.Series | None = None
@@ -469,7 +509,12 @@ def run_backtest(payload: BacktestRunRequest, request: Request) -> BacktestRunRe
     strategy_results = [
         _build_single_result(
             name,
-            run_simulation(tree, cfg, market),
+            run_simulation(
+                tree,
+                cfg,
+                market,
+                indicator_cache=_get_shared_indicator_cache(cfg.cash_yield_mode),
+            ),
             market,
             cfg.initial_capital,
             primary_bench_twr,

@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from backend.engine import sweep as sweep_module
 from backend.engine.ast import AssetNode, Condition, IfElseNode, IndicatorOperand
 from backend.engine.config import (
     BacktestConfig,
@@ -14,8 +15,13 @@ from backend.engine.config import (
     RebalanceConfig,
     WithdrawalConfig,
 )
+from backend.engine.metrics import compute_metrics
 from backend.engine.montecarlo import MonteCarloRequest, run_monte_carlo
-from backend.engine.simulator import MarketFrame, SimulationResult, SymbolFrame
+from backend.engine.simulator import (
+    MarketFrame,
+    SimulationResult,
+    SymbolFrame,
+)
 from backend.engine.sweep import SweepAxis, SweepRequest, run_parameter_sweep
 
 PERCENTILE_KEYS = ("p10", "p25", "p50", "p75", "p90")
@@ -280,3 +286,87 @@ def test_sweep_max_100_combos_rejected_and_unified_warmup_aligned() -> None:
     assert sweep.best_point.y_index in (0, 1)
     assert sweep.best_point.x_value == 20 or sweep.best_point.x_value == 50
     assert sweep.best_point.y_value in ("monthly", "quarterly")
+
+
+# ---------------------------------------------------------------------------
+# 3. Sweep shares IndicatorCache across cells with identical market alignment
+# ---------------------------------------------------------------------------
+
+
+def test_sweep_reuses_shared_indicator_cache_and_matches_uncached_cells(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tree = IfElseNode(
+        conditions=[
+            Condition(
+                left=IndicatorOperand(symbol="SPY", indicator="price"),
+                operator=">",
+                right=IndicatorOperand(symbol="SPY", indicator="sma", window=20),
+            )
+        ],
+        then_branch=AssetNode(symbol="SPY"),
+        else_branch=AssetNode(symbol="SHY"),
+    )
+    dates = pd.bdate_range("2010-01-04", periods=400)
+    market = make_sweep_market(dates, 20)
+    thresholds = [0.0, 0.05]
+    request = SweepRequest(
+        axes=[
+            SweepAxis(
+                target="config",
+                path="rebalance.min_trade_threshold",
+                label="min trade threshold",
+                values=thresholds,
+            )
+        ],
+        metric="sharpe_ratio",
+    )
+    config = BacktestConfig(
+        start_date=dates[0].strftime("%Y-%m-%d"),
+        end_date=dates[-1].strftime("%Y-%m-%d"),
+        rebalance=RebalanceConfig(calendar="monthly"),
+    )
+
+    original_run_simulation = sweep_module.run_simulation
+    seen_caches = []
+
+    def spy(*args, **kwargs):
+        seen_caches.append(kwargs.get("indicator_cache"))
+        return original_run_simulation(*args, **kwargs)
+
+    monkeypatch.setattr(sweep_module, "run_simulation", spy)
+    sweep = run_parameter_sweep(
+        tree,
+        config,
+        lambda symbols, warmup: market,
+        request,
+        max_workers=2,
+    )
+
+    assert len(seen_caches) == len(thresholds)
+    assert all(cache is not None for cache in seen_caches)
+    assert len({id(cache) for cache in seen_caches}) == 1
+
+    for index, threshold in enumerate(thresholds):
+        independent_config = config.model_copy(
+            update={
+                "rebalance": config.rebalance.model_copy(
+                    update={"min_trade_threshold": threshold}
+                )
+            }
+        )
+        independent_result = original_run_simulation(
+            tree, independent_config, market, indicator_cache=None
+        )
+        summary = compute_metrics(
+            independent_result,
+            market,
+            initial_capital=independent_config.initial_capital,
+        )
+        for key in sweep.metrics:
+            expected = getattr(summary, key)
+            actual = sweep.metrics[key][index][0]
+            if expected is None:
+                assert actual is None
+            else:
+                assert actual == pytest.approx(float(expected))

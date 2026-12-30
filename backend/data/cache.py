@@ -113,6 +113,16 @@ def infer_symbol_currency(
     return "USD"
 
 
+class MacroSeriesProvenance(BaseModel):
+    series: str
+    fred_id: str
+    source: str  # e.g. "fred" | "fred_bundled" | "unknown"
+    last_observation_date: str | None = None
+    missing_months: list[str] = Field(default_factory=list)
+    stale_days: int = 0
+    fallback_used: bool = False
+
+
 class AlignmentNotice(BaseModel):
     requested_start_date: str
     requested_end_date: str
@@ -124,9 +134,58 @@ class AlignmentNotice(BaseModel):
     constraining_start_symbols: list[str] = Field(default_factory=list)
     constraining_end_symbols: list[str] = Field(default_factory=list)
     macro_fallback_used: bool = False
+    macro_provenance: list[MacroSeriesProvenance] = Field(default_factory=list)
     message: str = ""
     data_fingerprint: str | None = None
     symbol_provenance: dict[str, str] = Field(default_factory=dict)
+
+
+_MONTHLY_MACRO_FRED_IDS = {"CPIAUCSL", "FEDFUNDS", "UNRATE"}
+_MACRO_STALE_DAYS_MONTHLY = 45
+_MACRO_STALE_DAYS_DAILY = 10
+
+
+def _build_macro_provenance(
+    cache_mgr: ParquetCacheManager,
+    series_name: str,
+    fred_id: str,
+    raw: pd.Series,
+    *,
+    fallback_used: bool,
+    is_monthly: bool,
+    window_start: pd.Timestamp | None,
+    window_end: pd.Timestamp | None,
+) -> MacroSeriesProvenance:
+    get_meta = getattr(cache_mgr, "get_meta", None)
+    meta = get_meta(fred_id) if callable(get_meta) else None
+    if fallback_used:
+        source = "fred_bundled"
+    elif meta is not None:
+        source = meta.source
+    else:
+        source = "fred"
+    last_obs = raw.index[-1] if len(raw.index) else None
+    missing_months: list[str] = []
+    if is_monthly and last_obs is not None and window_start is not None and window_end is not None:
+        clipped = raw.index[(raw.index >= window_start) & (raw.index <= window_end)]
+        months = sorted({pd.Timestamp(d.year, d.month, 1) for d in clipped})
+        for prev, nxt in zip(months, months[1:]):
+            cur = prev + pd.DateOffset(months=1)
+            while cur < nxt:
+                missing_months.append(cur.strftime("%Y-%m-%d"))
+                cur += pd.DateOffset(months=1)
+    stale_days = 0
+    if last_obs is not None and window_end is not None and window_end > last_obs:
+        stale_days = int((window_end - last_obs).days)
+    return MacroSeriesProvenance(
+        series=series_name,
+        fred_id=fred_id,
+        source=source,
+        last_observation_date=last_obs.strftime("%Y-%m-%d") if last_obs is not None else None,
+        missing_months=missing_months,
+        stale_days=stale_days,
+        fallback_used=fallback_used,
+    )
 
 
 def _format_fingerprint_value(value: object) -> str:
@@ -142,21 +201,31 @@ def _update_series_hash(
 ) -> None:
     hasher.update(label.encode("utf-8"))
     hasher.update(b"\n")
-    aligned = series.reindex(dates)
-    for value in aligned.to_numpy():
-        hasher.update(_format_fingerprint_value(value).encode("ascii"))
-        hasher.update(b"\n")
+    aligned = series if series.index.equals(dates) else series.reindex(dates)
+    try:
+        arr = aligned.to_numpy(dtype=float, copy=False)
+        hasher.update(
+            "".join(
+                f"{v:.6f}\n" if math.isfinite(v) else "nan\n" for v in arr
+            ).encode("ascii")
+        )
+    except (TypeError, ValueError):
+        for value in aligned.to_numpy():
+            hasher.update(_format_fingerprint_value(value).encode("ascii"))
+            hasher.update(b"\n")
 
 
 def compute_market_provenance(market: MarketFrame) -> tuple[str, dict[str, str]]:
     """Build a deterministic data fingerprint and per-symbol provenance summaries."""
     dates = pd.DatetimeIndex(market.dates)
     date_strs = [ts.strftime("%Y-%m-%d") for ts in dates]
+    date_bytes = "".join(f"date:{date_str}\n" for date_str in date_strs).encode(
+        "ascii"
+    )
     overall = hashlib.sha256()
     if market.base_currency != "USD":
         overall.update(f"base_currency:{market.base_currency}\n".encode("ascii"))
-    for date_str in date_strs:
-        overall.update(f"date:{date_str}\n".encode("ascii"))
+    overall.update(date_bytes)
 
     symbol_provenance: dict[str, str] = {}
     for sym in sorted(market.symbols):
@@ -165,8 +234,7 @@ def compute_market_provenance(market: MarketFrame) -> tuple[str, dict[str, str]]
         frame = market.symbols[sym]
         sym_hasher = hashlib.sha256()
         sym_hasher.update(f"symbol:{sym}\n".encode("utf-8"))
-        for date_str in date_strs:
-            sym_hasher.update(f"date:{date_str}\n".encode("ascii"))
+        sym_hasher.update(date_bytes)
         for label, series in (
             ("adj_close", frame.adj_close),
             ("close", frame.close),
@@ -782,6 +850,36 @@ def align_market_frame(
         )
 
     macro_fallback = False
+    macro_provenance: list[MacroSeriesProvenance] = []
+    recorded_macro_series: set[str] = set()
+    macro_window_start = (
+        aligned_dates[0] - pd.DateOffset(months=13) if len(aligned_dates) else None
+    )
+    macro_window_end = aligned_dates[-1] if len(aligned_dates) else None
+
+    def record_macro_provenance(
+        series_name: str,
+        fred_id: str,
+        raw: pd.Series,
+        fallback_used: bool,
+        is_monthly: bool,
+    ) -> None:
+        if series_name in recorded_macro_series:
+            return
+        recorded_macro_series.add(series_name)
+        macro_provenance.append(
+            _build_macro_provenance(
+                cache_mgr,
+                series_name,
+                fred_id,
+                raw,
+                fallback_used=fallback_used,
+                is_monthly=is_monthly,
+                window_start=macro_window_start,
+                window_end=macro_window_end,
+            )
+        )
+
     # CPI index normalized to 1.0 at effective_start_idx
     if inflation_mode == "none":
         cpi_series = pd.Series(1.0, index=aligned_dates, dtype=float)
@@ -794,6 +892,8 @@ def align_market_frame(
         raw_cpi, fb_cpi = cache_mgr.get_macro("CPIAUCSL", offline_only=offline_only)
         macro_fallback = macro_fallback or fb_cpi
         raw_cpi = raw_cpi[~raw_cpi.index.duplicated(keep="last")].sort_index()
+        if inflation_mode == "historical_cpi":
+            record_macro_provenance("CPIAUCSL", "CPIAUCSL", raw_cpi, fb_cpi, True)
         union_idx = raw_cpi.index.union(aligned_dates).sort_values()
         interp = raw_cpi.reindex(union_idx).interpolate(method="time").ffill()
         cpi_aligned = interp.reindex(aligned_dates).astype(float)
@@ -808,6 +908,7 @@ def align_market_frame(
     raw_tbill, fb_tbill = cache_mgr.get_macro("DTB3", offline_only=offline_only)
     macro_fallback = macro_fallback or fb_tbill
     raw_tbill = raw_tbill[~raw_tbill.index.duplicated(keep="last")].sort_index()
+    record_macro_provenance("DTB3", "DTB3", raw_tbill, fb_tbill, False)
     tbill_decimal = (raw_tbill / 100.0).reindex(raw_tbill.index.union(aligned_dates)).sort_index().ffill()
     tbill_aligned = tbill_decimal.reindex(aligned_dates).fillna(0.0).astype(float)
 
@@ -819,6 +920,13 @@ def align_market_frame(
         raw_s, fb_s = cache_mgr.get_macro(fred_id, offline_only=offline_only)
         macro_fallback = macro_fallback or fb_s
         raw_s = raw_s[~raw_s.index.duplicated(keep="last")].sort_index().astype(float)
+        record_macro_provenance(
+            req_name,
+            fred_id,
+            raw_s,
+            fb_s,
+            lag_months > 0 or fred_id in _MONTHLY_MACRO_FRED_IDS,
+        )
         if is_yoy:
             prior = raw_s.copy()
             prior.index = prior.index + pd.DateOffset(years=1)
@@ -847,6 +955,30 @@ def align_market_frame(
         )
     if macro_fallback:
         notice_parts.append("Macro series used bundled offline fallback snapshot.")
+    fallback_names = [p.series for p in macro_provenance if p.fallback_used]
+    if fallback_names:
+        notice_parts.append(f"Macro fallback series: {', '.join(fallback_names)}.")
+    for prov in macro_provenance:
+        if prov.missing_months:
+            extra = (
+                f" (+{len(prov.missing_months) - 6} more)"
+                if len(prov.missing_months) > 6
+                else ""
+            )
+            notice_parts.append(
+                f"Macro series {prov.series} ({prov.fred_id}) missing months: "
+                f"{', '.join(prov.missing_months[:6])}{extra}."
+            )
+        stale_limit = (
+            _MACRO_STALE_DAYS_MONTHLY
+            if prov.fred_id in _MONTHLY_MACRO_FRED_IDS
+            else _MACRO_STALE_DAYS_DAILY
+        )
+        if prov.stale_days > stale_limit:
+            notice_parts.append(
+                f"Macro series {prov.series} ({prov.fred_id}) stale by "
+                f"{prov.stale_days}d (last observation {prov.last_observation_date})."
+            )
     if fx_fallback:
         notice_parts.append("FX rates used offline fallback constants for uncached pairs.")
 
@@ -861,6 +993,7 @@ def align_market_frame(
         constraining_start_symbols=sorted(constraining_start),
         constraining_end_symbols=sorted(constraining_end),
         macro_fallback_used=macro_fallback,
+        macro_provenance=macro_provenance,
         message=" ".join(notice_parts),
     )
 
